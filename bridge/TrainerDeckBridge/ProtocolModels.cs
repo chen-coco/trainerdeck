@@ -102,7 +102,7 @@ namespace TrainerDeckBridge
             message["session_id"] = sessionId;
             message["trainer_sha256"] = trainerSha256 ?? string.Empty;
             message["ui_fingerprint"] = uiFingerprint ?? string.Empty;
-            message["bridge_version"] = "0.8.6";
+            message["bridge_version"] = "1.0.0";
             message["state_authority"] = "core_callback";
             message["value_state_authority"] = "ui_control_readback";
             message["capabilities"] = new[]
@@ -117,7 +117,9 @@ namespace TrainerDeckBridge
                 "localized_widget_fallback_v1",
                 "nonblocking_ui_commands_v1",
                 "independent_heartbeat_v1",
-                "selection_snapshot_v2"
+                "selection_snapshot_v2",
+                "selection_source_v1",
+                "queued_command_guard_v1"
             };
             return message;
         }

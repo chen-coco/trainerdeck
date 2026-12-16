@@ -30,6 +30,10 @@ class ReleaseNotesTests(unittest.TestCase):
             "", self.heading, self.changes.replace("0.8.6", "0.8.5"),
             self.heading + "- 修复下拉框\n- 修复下拉框 ",
             self.heading + "- Fixed menu\n- Restart the game",
+            self.heading + "- 改\n- 好",
+            self.heading + "- 待定\n- 待写",
+            self.heading + "- 新增功能\n- 修复问题",
+            self.heading + "```md\n- 样例一不算正文\n- 样例二不算正文\n```",
             self.heading + "<!--\n- 这是示例\n- 这是注释\n-->",
             self.changes + "\n- 待补充", self.changes + "\n- TODO",
         ):

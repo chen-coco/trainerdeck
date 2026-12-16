@@ -48,6 +48,7 @@ function rowHarness(option, reply = async () => true) {
       }
     },
     t: (zh) => zh,
+    runtimeErrorText: (value) => value,
     localizedTrainerText: (value) => value?.zh_cn || value?.en || "",
   };
   for (const name of ["Dropdown", "TextField", "DialogButton", "ButtonItem", "Focusable", "ToggleField", "SmallNote", "FaExclamationCircle"])
@@ -68,7 +69,7 @@ function rowHarness(option, reply = async () => true) {
         tree = context.exports.Row({
           option, disabled: false, connected: true, gameAvailable: true,
           onToggle() {}, onAction() { emitted.push("action"); },
-          onValue(value) { emitted.push(value); return reply(value); },
+          onValue(value, fromList) { emitted.push(value); return reply(value, fromList); },
           ...props,
         });
         for (const effect of effects) effect();
@@ -108,7 +109,11 @@ function enter(nodes, overrides = {}) {
 }
 
 async function checkEditableInput() {
-  const save = rowHarness(base);
+  const sources = [];
+  const save = rowHarness(base, async (_value, fromList) => {
+    sources.push(fromList === true);
+    return true;
+  });
   let nodes = save.render();
   assert.equal(nodes("Dropdown").length, 1);
   assert.equal(nodes("TextField").length, 1);
@@ -154,6 +159,7 @@ async function checkEditableInput() {
   assert.deepEqual(save.emitted, ["12", "山谷营地"], "selecting only edits the draft");
   await submit(nodes);
   nodes = save.render({ value: "01" });
+  assert.deepEqual(sources, [false, false, true], "only an explicit list selection requires membership at dispatch");
   type(nodes, "0012");
   nodes = save.render({ value: "2", choices: ["2", "01"] });
   assert.equal(field(nodes).value, "0012", "refreshes must preserve an unfinished edit");
@@ -314,6 +320,20 @@ async function checkOtherControls() {
   assert.equal(nodes("ToggleField").length, 1);
   assert.equal(field(nodes).mustBeNumeric, true);
   assert.equal(action(nodes).disabled, true);
+  assert.equal(enter(nodes), true);
+  await submit(nodes);
+  assert.deepEqual(numeric.emitted, [], "Enter must not activate an off switch with an unchanged value");
+  type(nodes, "4");
+  nodes = numeric.render();
+  assert.equal(action(nodes).disabled, false);
+  for (const original of ["1", " 1 ", "01", "1.0"]) {
+    type(nodes, original);
+    enter(nodes); // the keyboard's final input can precede the next render
+    nodes = numeric.render();
+    assert.equal(action(nodes).disabled, true);
+    await submit(nodes);
+  }
+  assert.deepEqual(numeric.emitted, [], "returning to the original number must not activate the switch");
   const minus = (tree) => tree("DialogButton")[0].props;
   const plus = (tree) => tree("DialogButton")[1].props;
   assert.equal(nodes("DialogButton").length, 3);

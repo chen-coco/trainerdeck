@@ -5,7 +5,7 @@ import type { TrainerRuntimeOption, TrainerRuntimeSnapshot as Snapshot } from ".
 
 export type RuntimeCommand =
   | { kind: "toggle"; desired: boolean }
-  | { kind: "value"; value: string }
+  | { kind: "value"; value: string; fromList?: boolean }
   | { kind: "action" };
 
 export function matchesSession(expected: Snapshot, received: Snapshot | null) {
@@ -34,7 +34,7 @@ export async function sendRuntimeCommand(
   const reply = command.kind === "toggle"
     ? setTrainerOption(...args, command.desired, revision)
     : command.kind === "value"
-      ? setTrainerOptionValue(...args, command.value, option.value ?? "", revision)
+      ? setTrainerOptionValue(...args, command.value, option.value ?? "", revision, command.fromList === true)
       : invokeTrainerOption(...args, revision);
   // A staged value can require off, write and on. Each bridge phase has its
   // own four-second deadline. The outer bound also covers a lost Decky RPC.

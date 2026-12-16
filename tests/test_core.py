@@ -1,3 +1,5 @@
+import http.client
+import io
 import json
 import shutil
 import ssl
@@ -192,6 +194,46 @@ class NetworkSecurityTests(CoreTestCase):
         self.assertFalse(destination.exists())
 
 class ArchiveTests(CoreTestCase):
+    def test_download_rejects_partial_responses_before_installing_direct_exe(self):
+        url = "https://example.test/trainer.exe"
+        entry = {"provider": "external", "game_name": "Game", "download_url": url}
+        data = b"MZ" + bytes(64)
+
+        def response(status, header):
+            class Socket:
+                def makefile(self, *args):
+                    return io.BytesIO(
+                        f"HTTP/1.1 {status} OK\r\n{header}\r\n".encode() + data
+                    )
+            stream = http.client.HTTPResponse(Socket())
+            stream.begin()
+            stream.url = url
+            return stream
+
+        for status, header in (
+            (200, "Content-Length: 1024\r\n"),
+            (200, "Content-Length: -1\r\n"),
+            (206, f"Content-Length: {len(data)}\r\n"),
+        ):
+            with (
+                self.subTest(status=status, header=header),
+                patch("trainerdeck_core._trusted_ssl_context", return_value=None),
+                patch("urllib.request.urlopen", return_value=response(status, header)),
+            ):
+                with self.assertRaises(TrainerDeckError):
+                    self.core.download_trainer(entry)
+                self.assertEqual(self.core.list_installed(), [])
+                self.assertEqual(list(self.core.runtime_dir.iterdir()), [])
+
+        for header in ("", f"Content-Length: {len(data)}\r\n"):
+            with (
+                self.subTest(header=header),
+                patch("trainerdeck_core._trusted_ssl_context", return_value=None),
+                patch("urllib.request.urlopen", return_value=response(200, header)),
+            ):
+                installed = self.core.download_trainer(entry)
+                self.assertEqual(Path(installed["executable"]).read_bytes(), data)
+
     def test_default_trainer_root_is_downloads_trainer(self):
         settings = self.core.get_settings()
         self.assertEqual(

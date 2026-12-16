@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -164,7 +165,7 @@ class Plugin:
                 pass
         return {
             "ok": self.core is not None,
-            "version": "1.0.0-rc.1",
+            "version": "1.0.0",
             "python_version": sys.version.split()[0],
             "core_ready": self.core is not None,
             "core_error": self.core_start_error,
@@ -342,17 +343,13 @@ class Plugin:
         launch_options_field: str = "",
         installation_folder: str = "",
         pending_confirmation: bool = False,
+        defer_activation: bool = False,
     ):
+        if type(defer_activation) is not bool:
+            raise TrainerDeckError("同步组件准备模式无效")
         async with self._installation_operation_lock:
-            if (
-                managed_launch_executable
-                and Path(managed_launch_executable).name.casefold() == "trainerdeckbridgelauncher.exe"
-            ):
-                self._require_runtime().validate_prepared_binding(
-                    app_id, installation_id, managed_launch_executable,
-                )
-            return await asyncio.to_thread(
-                self._ensure_core().bind_trainer,
+            core = self._ensure_core()
+            arguments = (
                 app_id,
                 installation_id,
                 managed_launch_executable,
@@ -365,6 +362,48 @@ class Plugin:
                 installation_folder,
                 pending_confirmation,
             )
+            if not defer_activation:
+                if (
+                    managed_launch_executable
+                    and Path(managed_launch_executable).name.casefold() == "trainerdeckbridgelauncher.exe"
+                ):
+                    self._require_runtime().validate_prepared_binding(
+                        app_id, installation_id, managed_launch_executable,
+                    )
+                return await asyncio.to_thread(core.bind_trainer, *arguments)
+
+            runtime = self._require_runtime()
+            installation = await asyncio.to_thread(
+                core.get_installation, installation_id, installation_folder,
+            )
+            cancelled = threading.Event()
+            saved = None
+
+            def commit(launch_path: str):
+                nonlocal saved
+                if cancelled.is_set():
+                    raise TrainerDeckError("绑定操作已取消")
+                if launch_path != managed_launch_executable:
+                    raise TrainerDeckError("同步组件准备状态已变化，请重新添加修改器")
+                saved = core.bind_trainer(*arguments)
+
+            async def activate():
+                await asyncio.to_thread(
+                    runtime.prepare_bridge, app_id, installation, commit_binding=commit,
+                )
+                await runtime.invalidate_app(app_id)
+                await runtime.emit_snapshot(app_id)
+                return saved
+
+            # A worker cannot be cancelled by abandoning its asyncio future.
+            # Hold the operation lock until rollback or publication completes.
+            task = asyncio.create_task(activate())
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled.set()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
 
     async def confirm_trainer_binding(
         self, app_id: int, expected_installation_id: str, expected_bound_at: str,
@@ -413,13 +452,20 @@ class Plugin:
 
     async def prepare_trainer_bridge(
         self, app_id: int, installation_id: str, installation_folder: str = "",
+        defer_activation: bool = False,
     ):
+        if type(defer_activation) is not bool:
+            raise TrainerDeckError("同步组件准备模式无效")
         async with self._installation_operation_lock:
             core = self._ensure_core()
             runtime = self._require_runtime()
             installation = await asyncio.to_thread(
                 core.get_installation, installation_id, installation_folder,
             )
+            if defer_activation:
+                return await asyncio.to_thread(
+                    runtime.prepare_bridge, app_id, installation, preview_only=True,
+                )
             prepared = await asyncio.to_thread(
                 runtime.prepare_bridge,
                 app_id,
@@ -461,6 +507,7 @@ class Plugin:
         value: str,
         expected_value: str,
         expected_revision: int,
+        from_list: bool = False,
     ):
         return await self._require_runtime().set_option_value(
             app_id,
@@ -469,6 +516,7 @@ class Plugin:
             value,
             expected_value,
             expected_revision,
+            from_list,
         )
 
     async def invoke_trainer_option(

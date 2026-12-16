@@ -88,6 +88,7 @@ export const bindTrainer = callable<
     launchOptionsField?: "app" | "shortcut",
     installationFolder?: string,
     pendingConfirmation?: boolean,
+    deferActivation?: boolean,
   ],
   InstalledTrainer
 >("bind_trainer");
@@ -105,7 +106,7 @@ export const forgetTrainerBinding = callable<
 >("forget_trainer_binding");
 
 export const prepareTrainerBridge = callable<
-  [appId: number, installationId: string, installationFolder?: string],
+  [appId: number, installationId: string, installationFolder?: string, deferActivation?: boolean],
   TrainerBridgePreparation
 >("prepare_trainer_bridge");
 
@@ -138,6 +139,7 @@ export const setTrainerOptionValue = callable<
     value: string,
     expectedValue: string,
     expectedRevision: number,
+    fromList?: boolean,
   ],
   TrainerRuntimeSnapshot
 >("set_trainer_option_value");

@@ -73,6 +73,13 @@ jobs:
         run: |
           ./bridge/build.ps1 -Configuration Release
           ./tests/Test-BridgeSelections.ps1
+      - name: Check embedded components, JSON, launcher recovery and synthetic startup
+        shell: pwsh
+        run: |
+          foreach ($test in 'CanonicalPublishing', 'JsonCodec', 'LauncherResilience', 'DualRuntimePrepareOnly') {
+            pwsh -NoProfile -File "./tests/Test-Bridge$test.ps1"
+            if ($LASTEXITCODE -ne 0) { throw "$test failed" }
+          }
 
   publish:
     needs: [build, windows-controls]

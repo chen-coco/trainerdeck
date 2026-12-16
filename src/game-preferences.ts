@@ -1,5 +1,6 @@
 import type { InstalledTrainer, SteamTarget, TrainerDeckSettings } from "./types";
 import { t } from "./i18n";
+import { suspendedLaunchOptions } from "./steam";
 
 export type GamePreferences = Partial<Pick<TrainerDeckSettings,
   "auto_search_and_add" | "restore_input_on_qam_close">>;
@@ -69,10 +70,14 @@ export function launchChange(binding: InstalledTrainer, target: SteamTarget, sus
       binding.target_type !== target.targetType || binding.launch_options_field !== target.launchOptionsField ||
       (target.targetType === "shortcut" && (!binding.shortcut_exe?.trim() ||
        binding.shortcut_exe.trim() !== target.shortcutExe?.trim())) ||
-      typeof binding.original_launch_options !== "string" || !binding.applied_launch_options ||
-      ![binding.applied_launch_options, binding.original_launch_options].includes(target.launchOptions)) {
+      typeof binding.original_launch_options !== "string" || !binding.applied_launch_options) {
     throw new Error(t("游戏或启动项已变化。请到故障恢复核对，未覆盖设置。",
       "Game or launch options changed. Check Recovery. Nothing was overwritten."));
   }
-  return suspend ? binding.original_launch_options : binding.applied_launch_options;
+  const disabled = suspendedLaunchOptions(binding.original_launch_options, binding.executable);
+  if (![binding.applied_launch_options, binding.original_launch_options, disabled].includes(target.launchOptions)) {
+    throw new Error(t("启动项已变化，请先到故障恢复核对。",
+      "Launch options changed. Check Recovery before continuing."));
+  }
+  return suspend ? disabled : binding.applied_launch_options;
 }

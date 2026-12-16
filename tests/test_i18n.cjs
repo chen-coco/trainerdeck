@@ -20,6 +20,9 @@ new Function("require", "module", "exports", compiled)(
 );
 
 const { localizedTrainerText, resolveUiLanguage, t } = loaded.exports;
+assert.match(loaded.exports.runtimeErrorText("ui-command-expired", "zh-CN"), /未执行/);
+assert.match(loaded.exports.runtimeErrorText("choice-unavailable", "en-US"), /Choose again/);
+assert.equal(loaded.exports.runtimeErrorText("custom error"), "custom error");
 
 for (const locale of ["zh", "zh-CN", "zh-Hans", "zh-TW", "zh_HK"]) {
   assert.equal(resolveUiLanguage(locale), "zh", `${locale} must use Chinese UI`);
@@ -38,6 +41,11 @@ const trainerText = {
 };
 assert.equal(localizedTrainerText(trainerText, "zh-CN"), "简体标签");
 assert.equal(localizedTrainerText(trainerText, "zh-TW"), "繁體標籤");
+for (const locale of ["zh-Hant", "zh-Hant-TW", "zh_Hant_HK", "zh-Hant-MO"]) {
+  assert.equal(localizedTrainerText(trainerText, locale), "繁體標籤", locale);
+}
+assert.equal(localizedTrainerText(trainerText, "zh-Hans-TW"), "简体标签");
+assert.equal(localizedTrainerText({ zh_cn: "后备标签" }, "zh-Hant"), "后备标签");
 assert.equal(localizedTrainerText(trainerText, "en-GB"), "English label");
 assert.equal(
   localizedTrainerText({ zh_cn: "后备标签" }, "en-US"),

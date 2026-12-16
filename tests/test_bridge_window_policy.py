@@ -51,7 +51,7 @@ class BridgeWindowPolicyTests(unittest.TestCase):
             self.protocol_source,
         )
         self.assertIn(
-            'message["bridge_version"] = "0.8.6";',
+            'message["bridge_version"] = "1.0.0";',
             self.protocol_source,
         )
         self.assertIn(

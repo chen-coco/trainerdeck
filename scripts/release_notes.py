@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?")
-PLACEHOLDER = re.compile(r"\b(?:TODO|TBD|FIXME)\b|待补充|待填写|待完善|占位符", re.I)
+PLACEHOLDER = re.compile(r"\b(?:TODO|TBD|FIXME)\b|待补充|待填写|待完善|占位符|^- (?:待定|待写)\s*$", re.I | re.M)
 
 
 def release_tag(version: str, tag: str | None = None) -> str:
@@ -34,13 +34,15 @@ def read_changes(directory: Path, version: str) -> str:
     heading = f"## {version} 更新内容"
     if body.partition("\n")[0].strip() != heading:
         raise ValueError(f"{path} 首行应为 {heading}")
-    visible = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    visible = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)
+    visible = re.sub(r"^(`{3,}|~{3,}).*?(?:^\1[ \t]*$|\Z)", "", visible, flags=re.M | re.S)
     if PLACEHOLDER.search(visible):
         raise ValueError(f"{path} 含有未完成的占位文字")
     items = {
         line[2:].strip()
         for line in visible.splitlines()
-        if line.startswith("- ") and re.search(r"[\u3400-\u9fff]", line)
+        if line.startswith("- ") and len(re.findall(r"[\u3400-\u9fff]", line)) >= 4
+        and line[2:].strip().rstrip("。") not in {"新增功能", "修复问题", "优化体验"}
     }
     if len(items) < 2:
         raise ValueError(f"{path} 请分条说明具体改动和使用影响，至少写两条不同的中文说明")

@@ -697,6 +697,7 @@ global.SteamClient = {
     return { unregister() {} };
   };
   const explicitEmpty = await readAppDetails(456, 50);
+  assert.equal(explicitEmpty.appLaunchOptions, "", "an explicit empty common field remains authoritative");
   assert.equal(explicitEmpty.name, "Explicit Empty");
   assert.equal(explicitEmpty.targetType, "steam");
   assert.equal(explicitEmpty.launchOptions, "");
@@ -773,6 +774,8 @@ global.SteamClient = {
   const legacyShortcutDetails = await readAppDetails(3908080889, 250);
   assert.equal(legacyShortcutDetails.targetType, "shortcut");
   assert.equal(legacyShortcutDetails.launchOptionsField, "shortcut");
+  assert.equal(legacyShortcutDetails.appLaunchOptions, undefined,
+    "a missing app field must not be confused with an empty original setting");
   assert.equal(
     legacyShortcutDetails.launchOptions,
     "--legacy-shortcut-original",
@@ -801,6 +804,18 @@ global.SteamClient = {
     '\"/games/Late/Game.exe\"',
     "an explicit empty shortcut field must not discard later shortcut identity callbacks",
   );
+  SteamClient.Apps.RegisterForAppDetails = (_appId, callback) => {
+    setTimeout(() => callback({ strLaunchOptions: "", strShortcutStartDir: "/games" }), 0);
+    setTimeout(() => callback({ strShortcutExe: "/games/late.exe" }), 100);
+    return { unregister() {} };
+  };
+  assert.equal((await readAppDetails(3908080889, 300)).shortcutExe, "/games/late.exe",
+    "a common start directory is not the shortcut identity");
+  SteamClient.Apps.RegisterForAppDetails = (_appId, callback) => {
+    setTimeout(() => callback({ strLaunchOptions: "", strShortcutStartDir: "/games" }), 0);
+    return { unregister() {} };
+  };
+  await assert.rejects(readAppDetails(3908080889, 100), /未能读取非 Steam 快捷方式的可执行文件/);
   assert.doesNotMatch(
     source,
     /GetLaunchOptionsForApp/,
@@ -948,6 +963,7 @@ global.SteamClient = {
   });
   assert.equal(recoveryWrites.length, 1);
   assert.equal(recoveryWrites[0][0].targetType, "shortcut");
+  assert.equal(recoveryWrites[0][0].shortcutExe, recoveryDetails.shortcutExe);
   assert.equal(recoveryWrites[0][0].launchOptionsField, "app");
   assert.equal(recoveryWrites[0][1], "");
   assert.equal(recoveryUnbinds, 1);
@@ -1004,6 +1020,42 @@ global.SteamClient = {
   assert.equal(recoveryWrites.length, 2);
   assert.equal(recoveryUnbinds, 2);
 
+  // The unrelated app field can look like the original empty shortcut value.
+  // The home panel must forward the recorded field just like Recovery does.
+  assert.match(panelSource, /restoreTrainerLaunchBinding\(\{[^}]*launch_options_field:\s*binding\.launch_options_field/);
+  recoveryDetails = { ...recoveryDetails, appLaunchOptions: "", shortcutLaunchOptions: "--externally-changed" };
+  await assert.rejects(
+    restoreTrainerLaunchBinding({
+      app_id: recoveryDetails.appId,
+      managed_launch_executable: legacyShortcutExecutable,
+      candidate_launch_executables: [legacyShortcutExecutable],
+      original_launch_options: "",
+      applied_launch_options: legacyShortcutApplied,
+      target_type: "shortcut",
+      launch_options_field: "shortcut",
+      shortcut_exe: recoveryDetails.shortcutExe,
+    }),
+    /无法安全确认/,
+  );
+  assert.equal(recoveryUnbinds, 2, "a conflict must retain the binding record");
+  assert.equal(recoveryWrites.length, 2);
+  recoveryDetails = legacyShortcutDetails;
+  await assert.rejects(
+    restoreTrainerLaunchBinding({
+      app_id: recoveryDetails.appId,
+      managed_launch_executable: legacyShortcutExecutable,
+      candidate_launch_executables: [legacyShortcutExecutable],
+      original_launch_options: "",
+      applied_launch_options: legacyShortcutApplied,
+      target_type: "shortcut",
+      launch_options_field: "app",
+      shortcut_exe: recoveryDetails.shortcutExe,
+    }),
+    /无法安全确认/,
+  );
+  assert.equal(recoveryUnbinds, 2, "a missing field cannot confirm that the original empty string was restored");
+  assert.equal(recoveryWrites.length, 2);
+
   let currentLaunchOptions = "ORIGINAL %command% --launcher-skip";
   let setterCalls = 0;
   SteamClient.Apps.RegisterForAppDetails = (_appId, callback) => {
@@ -1037,12 +1089,14 @@ global.SteamClient = {
   let shortcutAppLaunchOptions = "UNRELATED-APP-FIELD";
   let shortcutSetterCalls = 0;
   let appSetterCallsForShortcut = 0;
+  const originalExe = '"/games/Shortcut/Game.exe"';
+  let currentExe = originalExe;
   SteamClient.Apps.RegisterForAppDetails = (_appId, callback) => {
     setTimeout(
       () => callback({
         strDisplayName: "Shortcut Write Test",
         strLaunchOptions: shortcutAppLaunchOptions,
-        strShortcutExe: '\"/games/Shortcut/Game.exe\"',
+        strShortcutExe: currentExe,
         strShortcutStartDir: '\"/games/Shortcut\"',
         strShortcutLaunchOptions: shortcutLaunchOptions,
       }),
@@ -1058,10 +1112,24 @@ global.SteamClient = {
     shortcutSetterCalls += 1;
     shortcutLaunchOptions = value;
   };
+  const observedShortcut = {
+    appId: 3908080889,
+    targetType: "shortcut",
+    launchOptionsField: "app",
+    launchOptions: shortcutAppLaunchOptions,
+  };
+  for (const shortcutExe of [undefined, " ", '"/games/Shortcut/Replaced.exe"']) {
+    await assert.rejects(
+      writeLaunchOptionsSafely({ ...observedShortcut, shortcutExe }, "MUST-NOT-WRITE", 100),
+      /无法确认非 Steam 快捷方式的可执行文件/,
+    );
+  }
+  assert.equal(appSetterCallsForShortcut, 0, "a replacement sharing the AppID and launch options cannot receive a write");
   await writeLaunchOptionsSafely(
     {
       appId: 3908080889,
       targetType: "shortcut",
+      shortcutExe: originalExe,
       launchOptionsField: "app",
       launchOptions: "UNRELATED-APP-FIELD",
     },
@@ -1077,6 +1145,7 @@ global.SteamClient = {
     {
       appId: 3908080889,
       targetType: "shortcut",
+      shortcutExe: originalExe,
       launchOptionsField: "shortcut",
       launchOptions: "SHORTCUT-ORIGINAL %command%",
     },
@@ -1100,6 +1169,19 @@ global.SteamClient = {
     /目标类型在操作期间发生变化/,
   );
   assert.equal(appSetterCallsForShortcut, 1);
+
+  SteamClient.Apps.SetShortcutLaunchOptions = (_appId, value) => {
+    shortcutSetterCalls += 1;
+    shortcutLaunchOptions = value;
+    currentExe = '"/games/Shortcut/ChangedDuringWrite.exe"';
+  };
+  await assert.rejects(
+    writeLaunchOptionsSafely({
+      ...observedShortcut, shortcutExe: originalExe, launchOptionsField: "shortcut", launchOptions: shortcutLaunchOptions,
+    }, "IDENTICAL-REPLY-ON-WRONG-TARGET", 100),
+    /无法确认非 Steam 快捷方式的可执行文件/,
+  );
+  assert.equal(shortcutSetterCalls, 2, "changed identity during readback must fail without any retry writes");
 
   currentLaunchOptions = "CHANGED-BY-CHEATDECK %command%";
   setterCalls = 0;

@@ -1,6 +1,6 @@
 # TrainerDeck FLiNG unified managed bridge
 
-This directory contains the Bridge 0.8.6 implementation bundled with TrainerDeck v0.8.6
+This directory contains the Bridge 1.0.0 implementation bundled with TrainerDeck v1.0.0
 for FLiNG's managed WPF and WinForms trainers. It does not send keyboard
 input and it preserves CheatDeck's hotkey and original-window workflows.
 
@@ -116,7 +116,9 @@ the staged value through `TrainerCall_GetInputValue`.
 
 `<combobox>` controls publish `kind: "select"`, `value_type: "text"`,
 `value_apply_mode: "invoke"`, `choices`, `choice_editable`, and `choice_status`.
-Bridge 0.8.6 advertises `selection_snapshot_v2`. It reads each WPF ComboBox
+Bridge 1.0.0 advertises `queued_command_guard_v1` and `selection_source_v1`. It rechecks the connection and queue deadline before executing a command. For a value chosen from a dropdown, it verifies the item still exists before invoking the native action.
+
+The Bridge also advertises `selection_snapshot_v2`. It reads each WPF ComboBox
 independently and republishes changes to item order, content, status or text
 entry permissions even if the selected text stays the same. A command receipt
 can precede a subsequent list update.
@@ -185,7 +187,7 @@ revision. The transport is deliberately plain TCP because it is restricted to
 Bridge to backend:
 
 ```json
-{"type":"hello","protocol":1,"token":"...","app_id":2072450,"session_id":"0123456789abcdef0123456789abcdef","trainer_sha256":"...","ui_fingerprint":"...","bridge_version":"0.8.6","capabilities":["toggle_command_v1","action_command_v1","value_snapshot_v1","value_command_v1","value_command_receipt_v1","trainer_window_visible_v1","auto_return_confirmation_v1","localized_widget_fallback_v1","nonblocking_ui_commands_v1","independent_heartbeat_v1","selection_snapshot_v2"]}
+{"type":"hello","protocol":1,"token":"...","app_id":2072450,"session_id":"0123456789abcdef0123456789abcdef","trainer_sha256":"...","ui_fingerprint":"...","bridge_version":"1.0.0","capabilities":["toggle_command_v1","action_command_v1","value_snapshot_v1","value_command_v1","value_command_receipt_v1","trainer_window_visible_v1","auto_return_confirmation_v1","localized_widget_fallback_v1","nonblocking_ui_commands_v1","independent_heartbeat_v1","selection_snapshot_v2","selection_source_v1","queued_command_guard_v1"]}
 {"type":"snapshot","token":"...","session_id":"0123456789abcdef0123456789abcdef","revision":1,"game_available":true,"options":[{"id":"N1","kind":"toggle_with_input_adjustment","labels":{"zh_cn":"游戏速度","zh_tw":"遊戲速度","en":"Game Speed"},"tooltips":{},"group":{},"tooltip_style":"normal","active":false,"controllable":true,"value":"1.0","value_controllable":true,"value_type":"number","value_apply_mode":"stage_then_toggle","minimum":0.5,"maximum":10.0,"step":0.5}]}
 {"type":"command_accepted","token":"...","session_id":"0123456789abcdef0123456789abcdef","request_id":"42","status":"queued"}
 {"type":"command_accepted","token":"...","session_id":"0123456789abcdef0123456789abcdef","request_id":"43","status":"staged","operation":"value","value":"1.5","invoked":false}

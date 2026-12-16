@@ -1,7 +1,7 @@
 import { ButtonItem, DialogButton, Dropdown, Focusable, TextField, ToggleField } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
 import { FaExclamationCircle } from "react-icons/fa";
-import { localizedTrainerText, t } from "./i18n";
+import { localizedTrainerText, runtimeErrorText, t } from "./i18n";
 import { stepRuntimeValue } from "./runtime-controls";
 import type { TrainerRuntimeOption } from "./types";
 
@@ -27,7 +27,7 @@ export function RuntimeOptionRow({
   connected: boolean;
   gameAvailable: boolean;
   onToggle: (desired: boolean) => void;
-  onValue: (value: string) => Promise<boolean>;
+  onValue: (value: string, fromList?: boolean) => Promise<boolean>;
   onAction: () => void;
 }) {
   type Edit = { value: string; fromList: boolean };
@@ -130,10 +130,21 @@ export function RuntimeOptionRow({
     return "";
   };
 
+  // Submitting an unchanged staged value can still turn on its paired switch.
+  // Apply the same guard to a keyboard submission and the on-screen button.
+  const unchangedValue = (input: string) => {
+    if (option.value_apply_mode === "invoke") return false;
+    const value = input.trim();
+    const original = (option.value ?? "").trim();
+    return value === original || (valueIsNumeric && value !== "" && original !== "" &&
+      Number.isFinite(Number(value)) && Number(value) === Number(original));
+  };
+
   const submitValue = async () => {
     if (rowDisabled || !hasEditor || submitting.current || composing.current) return;
     const current = latestEdit.current;
     const value = (current?.value ?? option.value ?? "").trim();
+    if (unchangedValue(value)) return;
     const error = validateValue(value, current?.fromList === true);
     setValidationError(error);
     if (error) return;
@@ -141,7 +152,7 @@ export function RuntimeOptionRow({
     try {
       // The final RPC result can arrive without a rendered pending frame. On
       // success resume following the native control, even when it was cleared.
-      if (await onValue(value) && latestEdit.current === current) updateEdit(null);
+      if (await onValue(value, current?.fromList === true) && latestEdit.current === current) updateEdit(null);
     } finally {
       submitting.current = false;
     }
@@ -211,9 +222,7 @@ export function RuntimeOptionRow({
   };
   const description =
     (hasSelect ? "" : validationError) ||
-    option.action_error ||
-    option.value_error ||
-    option.error ||
+    runtimeErrorText(option.action_error || option.value_error || option.error || "") ||
     (option.action_pending
       ? t("正在执行修改器动作…", "Running trainer action…")
       : option.value_pending
@@ -374,10 +383,7 @@ export function RuntimeOptionRow({
                   );
                 })}
                 <DialogButton
-                  disabled={
-                    rowDisabled || Boolean(choiceError) ||
-                    (draft === (option.value ?? "") && option.value_apply_mode !== "invoke")
-                  }
+                  disabled={rowDisabled || Boolean(choiceError) || unchangedValue(draft)}
                   onClick={submitValue}
                   onOKActionDescription={actionLabel}
                   style={{ minWidth: "60px", width: "auto", padding: "0 8px" }}

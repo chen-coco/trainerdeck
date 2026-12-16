@@ -771,6 +771,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(command["type"], "command")
         self.assertEqual(command["option_id"], "N1")
         self.assertTrue(command["desired"])
+        self.assertGreater(command["expires_at_ms"], int(time.time() * 1000))
 
         await _write_frame(
             writer,
@@ -831,6 +832,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(command["option_id"], "N1")
         self.assertEqual(command["value"], "3.5")
         self.assertEqual(command["expected_bridge_revision"], 1)
+        self.assertGreater(command["expires_at_ms"], int(time.time() * 1000))
 
         # A matching snapshot alone is not proof that the bridge accepted the
         # write. Keep the compound transaction pending until both signals exist.
@@ -870,6 +872,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(toggle_on["option_id"], "N1")
         self.assertTrue(toggle_on["desired"])
         self.assertEqual(toggle_on["expected_bridge_revision"], 2)
+        self.assertGreaterEqual(toggle_on["expires_at_ms"], command["expires_at_ms"])
         self.assertFalse(request_task.done())
 
         await self.publish_menu(
@@ -892,6 +895,38 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(confirmed["desired_value"])
         self.assertFalse(confirmed["value_pending"])
         self.assertEqual(confirmed["value_error"], "")
+        writer.close()
+        await writer.wait_closed()
+
+    async def test_late_staged_receipt_cannot_enable_a_newer_manual_value(self):
+        session_id = "session-manual-change"
+        reader, writer = await self.connect_bridge(session_id=session_id)
+        await _read_frame(reader)
+        fields = dict(kind="toggle_with_input", value_controllable=True,
+                      value_type="number", value_apply_mode="stage_then_toggle")
+        await self.publish_menu(writer, session_id, 1, False, value="2", **fields)
+        await self.wait_until(lambda: bool(self.manager.get_snapshot(1234)["options"]))
+        revision = self.manager.get_snapshot(1234)["revision"]
+        task = asyncio.create_task(self.manager.set_option_value(
+            1234, session_id, "N1", "3", "2", revision,
+        ))
+        command = await _read_frame(reader)
+        await self.publish_menu(writer, session_id, 2, False, value="3", **fields)
+        await self.publish_menu(writer, session_id, 3, False, value="9", **fields)
+        await _write_frame(writer, {
+            "type": "command_accepted", "session_id": session_id,
+            "request_id": command["request_id"], "operation": "value",
+            "status": "staged", "invoked": False,
+        })
+        await _write_frame(writer, {"type": "heartbeat", "session_id": session_id})
+        with self.assertRaisesRegex(TrainerRuntimeError, "数值已经变化"):
+            await asyncio.wait_for(task, 1)
+        # The next outgoing frame must be our heartbeat ack, never a toggle.
+        self.assertEqual((await asyncio.wait_for(_read_frame(reader), 1))["type"], "heartbeat_ack")
+        option = self.manager.get_snapshot(1234)["options"][0]
+        self.assertEqual(option["value"], "9")
+        self.assertFalse(option["value_pending"])
+        self.assertFalse(option["active"])
         writer.close()
         await writer.wait_closed()
 
@@ -927,6 +962,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         toggle_off = await _read_frame(reader)
         self.assertEqual(toggle_off["type"], "command")
+        self.assertGreater(toggle_off["expires_at_ms"], int(time.time() * 1000))
         self.assertFalse(toggle_off["desired"])
         self.assertTrue(
             self.manager.get_snapshot(1234)["options"][0]["value_pending"]
@@ -1327,6 +1363,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(pending["options"][0]["value_pending"])
         self.assertFalse(request_task.done())
         self.assertEqual(command["type"], "action_command")
+        self.assertGreater(command["expires_at_ms"], int(time.time() * 1000))
         self.assertEqual(command["option_id"], "N1")
         self.assertEqual(command["expected_bridge_revision"], 1)
         self.assertNotIn("desired", command)
@@ -1634,7 +1671,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_selection_command_validates_choices_and_waits_for_fresh_snapshot(self):
         session_id = "session-selections"
-        reader, writer = await self.connect_bridge(session_id=session_id)
+        capabilities = ["selection_source_v1", "queued_command_guard_v1"]
+        reader, writer = await self.connect_bridge(session_id=session_id, capabilities=capabilities)
         await _read_frame(reader)
         await self.publish_menu(
             writer, session_id, 1, False, kind="select", value="1",
@@ -1643,13 +1681,15 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.wait_until(lambda: bool(self.manager.get_snapshot(1234)["options"]))
         snapshot = self.manager.get_snapshot(1234)
+        self.assertEqual(snapshot["capabilities"], capabilities)
         with self.assertRaisesRegex(TrainerRuntimeError, "请选择列表中的位置"):
             await self.manager.set_option_value(1234, session_id, "N1", "不存在", "1", snapshot["revision"])
         task = asyncio.create_task(self.manager.set_option_value(
-            1234, session_id, "N1", "01", "1", snapshot["revision"],
+            1234, session_id, "N1", "01", "1", snapshot["revision"], from_list=True,
         ))
         command = await _read_frame(reader)
         self.assertEqual(command["value"], "01")
+        self.assertIs(command["from_list"], True)
         self.assertEqual(command["type"], "value_command")
         receipt = {
             "type": "command_accepted", "session_id": session_id,
@@ -1682,12 +1722,24 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.wait_until(lambda: bool(self.manager.get_snapshot(1234)["options"]))
         snapshot = self.manager.get_snapshot(1234)
+        # Older bridges do not recheck the native list before dispatch.
+        for value, source, error in (
+            ("0012", True, "所选项已失效"),
+            ("2", True, "更新并重启"),
+            ("2", "false", "来源无效"),
+        ):
+            with self.subTest(value=value, source=source):
+                with self.assertRaisesRegex(TrainerRuntimeError, error):
+                    await self.manager.set_option_value(
+                        1234, session_id, "N1", value, "1", snapshot["revision"], from_list=source,
+                    )
         task = asyncio.create_task(self.manager.set_option_value(
             1234, session_id, "N1", "0012", "1", snapshot["revision"],
         ))
         command = await _read_frame(reader)
         self.assertEqual(command["type"], "value_command")
         self.assertEqual(command["value"], "0012")
+        self.assertIs(command["from_list"], False)
         self.assertEqual(command["expected_value"], "1")
         await _write_frame(writer, {
             "type": "command_accepted", "session_id": session_id,
@@ -1898,6 +1950,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(snapshot["options"][0]["active"])
 
         with patch("trainerdeck_runtime.COMMAND_TIMEOUT_SECONDS", 0.05):
+            sent_after = int(time.time() * 1000)
             request_task = asyncio.create_task(
                 self.manager.set_option(
                     1234,
@@ -1907,7 +1960,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     snapshot["revision"],
                 )
             )
-            await _read_frame(reader)
+            command = await _read_frame(reader)
+            self.assertGreaterEqual(command["expires_at_ms"], sent_after + 49)
+            self.assertLessEqual(command["expires_at_ms"], int(time.time() * 1000) + 51)
             pending = self.manager.get_snapshot(1234)
             self.assertTrue(pending["options"][0]["pending"])
             self.assertFalse(request_task.done())

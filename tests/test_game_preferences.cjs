@@ -7,8 +7,12 @@ const js = ts.transpileModule(source, {
 }).outputText;
 const saved = new Map();
 const api = {};
+const steam = {};
+new Function("exports", "require", ts.transpileModule(fs.readFileSync("src/steam.ts", "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+}).outputText)(steam, () => ({ t: (_, en) => en }));
 new Function("exports", "require", "localStorage", js)(api,
-  () => ({ t: (_, en) => en }), {
+  name => name === "./steam" ? steam : { t: (_, en) => en }, {
     getItem: (k) => saved.get(k), setItem: (k, v) => saved.set(k, v), removeItem: (k) => saved.delete(k),
   });
 api.storeGamePreferences(17, { auto_search_and_add: true });
@@ -35,4 +39,13 @@ for (const diff of [{ appId: 10 }, { launchOptions: "custom" }, { shortcutExe: "
   assert.throws(() => api.launchChange(current, { ...details, ...diff }, true));
 }
 assert.throws(() => api.launchChange({ ...current, pending_confirmation: true }, details, true));
+const original = `PROTON_REMOTE_DEBUG_CMD="'/old/trainer.exe'" PRESSURE_VESSEL_FILESYSTEMS_RW="/old" MANGOHUD=1 %command% -dx12`;
+const takenOver = { ...current, original_launch_options: original, executable: "/old/trainer.exe" };
+const disabled = api.launchChange(takenOver, details, true);
+assert.equal(disabled, "MANGOHUD=1 %command% -dx12");
+assert.equal(api.launchChange(takenOver, { ...details, launchOptions: disabled }, false), "managed");
+assert.equal(steam.recoverTrainerLaunchOptions(disabled, [], original, "managed", true).launchOptions, original);
+assert.equal(steam.recoverTrainerLaunchOptions(disabled, [], original, "managed", false).changed, false);
+assert.equal(steam.recoverTrainerLaunchOptions("-custom", [], original, "managed", true).changed, false);
+assert.throws(() => api.launchChange({ ...takenOver, executable: "/other/trainer.exe" }, details, true));
 console.log("Steam target, per-game preferences and guarded suspend checks passed");

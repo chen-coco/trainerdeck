@@ -464,6 +464,96 @@ class LibraryCoreTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 self.core.library_snapshot()
 
+    def test_corrupt_installation_is_isolated_from_other_games_and_recovery(self):
+        good = self.install()
+        bad = self.install("v2", "b" * 24)
+        self.core.bind_trainer(12, good["id"])
+        self.core.bind_trainer(13, bad["id"], original_launch_options="还原")
+        metadata = Path(bad["folder"]) / METADATA_FILENAME
+        for damaged in (
+            b'{"game_name":"\xe4\xb8',
+            b'{"id":1,"executable_relative":"Trainer.exe"}',
+            b'{"id":"broken","executable_relative":"Trainer.exe","title":[]}',
+            b"[" * 2000,
+        ):
+            with self.subTest(damaged=damaged[:30]):
+                metadata.write_bytes(damaged)
+                self.assertEqual(self.core.library_snapshot()["installations"], [good])
+                self.assertEqual(self.core.get_binding(12)["id"], good["id"])
+                self.assertIsNone(self.core.get_binding(13))
+                self.assertEqual(set(self.core.list_bindings()), {12})
+                self.assertEqual(self.core.list_binding_records()[1]["original_launch_options"], "还原")
+                self.assertEqual(metadata.read_bytes(), damaged)
+
+    def test_new_download_root_keeps_existing_bindings_by_exact_saved_location(self):
+        old = self.install()
+        bound = self.core.bind_trainer(
+            12, old["id"], original_launch_options="original",
+            applied_launch_options="managed", pending_confirmation=True,
+        )
+        self.trainer_root = self.home / "elsewhere"
+        self.core.save_settings({"trainer_root": str(self.trainer_root)})
+        duplicate = self.install()
+        fresh = self.make_core()
+        self.assertEqual(fresh.list_installed(), [duplicate])
+        self.assertEqual(fresh.get_binding(12), bound)
+        self.assertEqual(fresh.list_bindings()[12], bound)
+        self.assertEqual(fresh.get_installation(old["id"], old["folder"]), old)
+        confirmed = fresh.confirm_trainer_binding(12, old["id"], bound["bound_at"])
+        paused = fresh.set_binding_suspended(12, old["id"], confirmed["bound_at"], True)
+        self.assertEqual(paused["folder"], old["folder"])
+        self.assertEqual(paused["original_launch_options"], "original")
+        self.assertTrue(fresh.unbind_trainer(12, True))
+        with self.assertRaisesRegex(TrainerDeckError, "找不到"):
+            fresh.get_installation(old["id"], old["folder"])
+
+    def test_legacy_binding_without_location_must_be_restored_before_root_change(self):
+        installed = self.install()
+        self.write_json(self.core.bindings_path, {"12": {"id": installed["id"]}})
+        changed = {"trainer_root": str(self.home / "elsewhere")}
+        with self.assertRaisesRegex(TrainerDeckError, "旧版绑定"):
+            self.core.save_settings(changed)
+        self.assertEqual(self.core.get_settings()["trainer_root"], str(self.trainer_root))
+        self.assertEqual(self.core.get_binding(12)["id"], installed["id"])
+        self.core.unbind_trainer(12, True)
+        self.assertEqual(self.core.save_settings(changed)["trainer_root"], changed["trainer_root"])
+
+    def test_missing_primary_never_overwrites_the_only_recovery_backup(self):
+        original = self.install()
+        other = self.install("v2", "c" * 24)
+        self.core.bind_trainer(12, original["id"], original_launch_options="保留启动参数")
+        backup = self.core.bindings_backup_path.read_bytes()
+        self.core.bindings_path.unlink()
+        fresh = self.make_core()
+        for operation in (
+            fresh.list_binding_records, fresh.library_snapshot,
+            lambda: fresh.bind_trainer(13, other["id"]),
+            lambda: fresh.delete_installation(original["id"], original["folder"]),
+        ):
+            with self.assertRaisesRegex(TrainerDeckError, "bindings.json.bak"):
+                operation()
+            self.assertFalse(fresh.bindings_path.exists())
+            self.assertEqual(fresh.bindings_backup_path.read_bytes(), backup)
+            self.assertTrue(Path(original["executable"]).is_file())
+
+    def test_first_binding_publication_failure_can_be_retried(self):
+        from trainerdeck_core import _atomic_write_json
+
+        installed = self.install()
+
+        def fail_publish(path, contents):
+            if path == self.core.bindings_path and contents:
+                raise PermissionError("cannot publish")
+            _atomic_write_json(path, contents)
+
+        with patch("trainerdeck_core._atomic_write_json", side_effect=fail_publish):
+            with self.assertRaisesRegex(PermissionError, "cannot publish"):
+                self.core.bind_trainer(12, installed["id"], original_launch_options="original")
+        fresh = self.make_core()
+        self.assertEqual(fresh.list_binding_records(), [])
+        retried = fresh.bind_trainer(12, installed["id"], original_launch_options="original")
+        self.assertEqual(fresh.get_binding(12), retried)
+
     def test_snapshot_excludes_staged_files_and_serializes_other_core_writers(self):
         installed = self.install()
         self.install(".temporary.staging", "b" * 24)

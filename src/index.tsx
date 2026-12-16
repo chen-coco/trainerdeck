@@ -40,7 +40,8 @@ import { GamePicker, GameSettings } from "./game-picker";
 import { launchChange, readGamePreferences, storeGamePreferences } from "./game-preferences";
 import type { GamePreferences } from "./game-preferences";
 import { searchFlingTrainersMany } from "./fling";
-import { t } from "./i18n";
+import { runtimeErrorText, t } from "./i18n";
+import { errorText } from "./errors";
 import { LIBRARY_ROUTE, TrainerLibrary } from "./library";
 import { Diagnostics } from "./diagnostics";
 import { FavoriteMigration } from "./favorite-migration";
@@ -86,21 +87,6 @@ import type {
   TrainerRuntimeSnapshot,
 } from "./types";
 
-function errorText(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "message" in error &&
-    typeof error.message === "string"
-  ) {
-    return error.message;
-  }
-  return String(error);
-}
-
 function notify(title: string, body: string): void {
   toaster.toast({ title, body, duration: 5000 });
 }
@@ -142,6 +128,7 @@ function launchOptionsBeforeBinding(
       managedExecutables,
       binding.original_launch_options,
       binding.applied_launch_options || "",
+      binding.suspended,
     );
   const recordedField = binding.launch_options_field === "app" ||
       binding.launch_options_field === "shortcut"
@@ -171,7 +158,7 @@ function launchOptionsBeforeBinding(
   }
 
   if (details.targetType === "shortcut") {
-    const appRecovery = recover(details.appLaunchOptions);
+    const appRecovery = recover(details.appLaunchOptions ?? "");
     const shortcutRecovery = details.shortcutLaunchOptions === undefined
       ? null
       : recover(details.shortcutLaunchOptions);
@@ -196,7 +183,7 @@ function launchOptionsBeforeBinding(
     return shortcutRecovery?.launchOptions ?? details.launchOptions;
   }
 
-  return recover(details.appLaunchOptions).launchOptions;
+  return recover(details.appLaunchOptions ?? "").launchOptions;
 }
 
 const REQUIRED_RUNTIME_CAPABILITIES = [
@@ -209,6 +196,8 @@ const REQUIRED_RUNTIME_CAPABILITIES = [
   "nonblocking_ui_commands_v1",
   "independent_heartbeat_v1",
   "selection_snapshot_v2",
+  "selection_source_v1",
+  "queued_command_guard_v1",
 ] as const;
 
 interface InstallAndBindOptions {
@@ -1124,7 +1113,8 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           ),
         );
       }
-      const bridge = await prepareTrainerBridge(operationAppId, installed.id, installed.folder);
+      // Preview only. Activate the Bridge with the persisted recovery record.
+      const bridge = await prepareTrainerBridge(operationAppId, installed.id, installed.folder, true);
       if (automatic && !shouldContinue()) {
         return automaticStopped(
           t(
@@ -1234,6 +1224,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         latestShortcutExe || operationShortcutExe,
         latestDetails.launchOptionsField,
         installed.folder,
+        true,
         true,
       );
       await writeLaunchOptionsSafely(latestDetails, launchOptions);
@@ -1625,7 +1616,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     let pending: InstalledTrainer | null = null;
     setBusy("prepare-bridge");
     try {
-      const bridge = await prepareTrainerBridge(operationAppId, binding.id, binding.folder);
+      const bridge = await prepareTrainerBridge(operationAppId, binding.id, binding.folder, true);
       if (!bridge.supported) {
         notify(t("同步组件不可用", "Synchronization unavailable"), bridge.reason);
         return;
@@ -1657,6 +1648,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         latestDetails.shortcutExe ?? "",
         latestDetails.launchOptionsField,
         binding.folder,
+        true,
         true,
       );
       await writeLaunchOptionsSafely(latestDetails, launchOptions);
@@ -1718,7 +1710,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       const title = command.kind === "toggle" ? t("修改器操作失败", "Trainer operation failed")
         : command.kind === "value" ? t("写入修改器数值失败", "Could not write trainer value")
         : t("执行修改器动作失败", "Trainer action failed");
-      notify(title, errorText(error));
+      notify(title, runtimeErrorText(errorText(error)));
       try {
         const fresh = await withTimeout(getTrainerRuntime(runtime.app_id), 3500,
           t("刷新状态超时", "State refresh timed out"));
@@ -1763,7 +1755,9 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           binding.candidate_launch_executables || [],
         original_launch_options: binding.original_launch_options ?? null,
         applied_launch_options: binding.applied_launch_options || "",
+        suspended: binding.suspended,
         target_type: binding.target_type ?? null,
+        launch_options_field: binding.launch_options_field ?? null,
         shortcut_exe: binding.shortcut_exe || "",
       });
       restartNeeded.delete(operationAppId);
@@ -1978,8 +1972,8 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                   )
                   : runtimeUpgradeRequired
                     ? t(
-                      `${nativeTrainerWindowAvailable ? "原生修改器窗口保持可用；" : ""}当前仍在运行旧版同步组件${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""}；请升级同步组件并重启游戏，以支持可编辑下拉框。`,
-                      `${nativeTrainerWindowAvailable ? "The native trainer window remains available; " : ""}an older synchronization component${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""} is still running. Upgrade and restart the game to use editable dropdowns.`,
+                      `${nativeTrainerWindowAvailable ? "原生修改器窗口保持可用；" : ""}当前仍在运行旧版同步组件${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""}；请升级同步组件并重启游戏，以启用下拉选项复核和过期命令保护。`,
+                      `${nativeTrainerWindowAvailable ? "The native trainer window remains available; " : ""}an older synchronization component${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""} is still running. Upgrade and restart the game to enable selection checks and expired command protection.`,
                     )
                   : runtime?.connected && runtime.game_available
                     ? nativeTrainerWindowAvailable
@@ -2074,7 +2068,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                   }
                   gameAvailable={runtime.game_available === true}
                   onToggle={(desired) => void runRuntimeCommand(option, { kind: "toggle", desired })}
-                  onValue={(value) => runRuntimeCommand(option, { kind: "value", value })}
+                  onValue={(value, fromList) => runRuntimeCommand(option, { kind: "value", value, fromList })}
                   onAction={() => void runRuntimeCommand(option, { kind: "action" })}
                 />
               )}

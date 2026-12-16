@@ -29,7 +29,7 @@ def _public_report(source: dict[str, Any]) -> dict[str, Any]:
     result["status"] = status if type(status) is str and status in _STATUSES else "unknown"
     for key in (
         "core_ready", "runtime_ready", "settings_writable", "runtime_writable",
-        "bridge_assets_ready", "connected", "selection_snapshot_v2",
+        "bridge_assets_ready", "connected", "selection_snapshot_v2", "guarded_commands",
     ):
         result[key] = source.get(key) is True
     for key in ("trainer_writable", "game_available"):
@@ -100,6 +100,9 @@ def collect_diagnostics(
         "game_available": runtime.get("game_available"),
         "bridge_version": runtime.get("bridge_version"),
         "selection_snapshot_v2": isinstance(capabilities, list) and "selection_snapshot_v2" in capabilities,
+        "guarded_commands": isinstance(capabilities, list) and all(
+            name in capabilities for name in ("queued_command_guard_v1", "selection_source_v1")
+        ),
         "options": len(options),
         "unknown_options": sum(item.get("kind") == "unknown" for item in options),
         "pending_commands": sum(

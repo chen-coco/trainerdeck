@@ -241,6 +241,17 @@ async function checkPanel() {
   render().find((node) => node.type === "TextField").props.onChange({ currentTarget: { value: "探索" } });
   await click("保存已开启的 2 项");
   assert.deepEqual(writes, [], "saving a named profile never issues a command");
+  for (const active of [false, true]) {
+    runtime = update(runtime, "speed", { active, value: "3" });
+    await click("查看并应用");
+    const text = render().find((node) =>
+      node.type === "div" && node.props.children?.[0] === "speed")?.props.children.join("");
+    assert.match(text, /3 → 1\.5/);
+    assert.match(text, active ? /关闭后重新开启/ : /同时开启/);
+    await click("取消");
+    assert.deepEqual(writes, [], "reviewing a staged value must not change the switch");
+  }
+  runtime = update(runtime, "speed", { active: true, value: "1.5" });
   blockSpeed = true;
   await click("暂停 2 项");
   assert.deepEqual(writes, [["shield", false]]);

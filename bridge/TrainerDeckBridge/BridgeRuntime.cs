@@ -15,6 +15,9 @@ namespace TrainerDeckBridge
     internal sealed class BridgeRuntime
     {
         private const int HeartbeatIntervalMilliseconds = 3000;
+        private const long MaxQueueMilliseconds = 4000;
+        private static readonly DateTime UnixEpoch =
+            new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
         private volatile BridgeManifest manifest;
         private readonly string manifestPath;
@@ -336,7 +339,21 @@ namespace TrainerDeckBridge
                 return;
             }
 
+            long expiresAt = long.MaxValue;
+            if (message.ContainsKey("expires_at_ms")
+                && (!TryReadInt64(message, "expires_at_ms", out expiresAt)
+                    || expiresAt <= 0))
+            {
+                TrySend(
+                    ProtocolFactory.CommandError(
+                        manifest.token, sessionId, requestId, "invalid command deadline"),
+                    commandGeneration);
+                return;
+            }
+            Func<bool> canStart = CreateQueueGuard(
+                commandGeneration, GetConnectionGeneration, expiresAt);
             bool desired = false;
+            bool fromList = false;
             string desiredValue = null;
             string expectedValue = null;
             if (toggleCommand)
@@ -355,6 +372,15 @@ namespace TrainerDeckBridge
             }
             else if (valueCommand)
             {
+                if (message.ContainsKey("from_list")
+                    && !TryReadBoolean(message, "from_list", out fromList))
+                {
+                    TrySend(
+                        ProtocolFactory.CommandError(
+                            manifest.token, sessionId, requestId, "invalid choice source"),
+                        commandGeneration);
+                    return;
+                }
                 if (!TryReadExactString(message, "value", out desiredValue))
                 {
                     TrySend(
@@ -422,6 +448,7 @@ namespace TrainerDeckBridge
                     menuReader.BeginExecuteDesired(
                         optionId,
                         desired,
+                        canStart,
                         completion);
                 }
                 else if (valueCommand)
@@ -430,11 +457,13 @@ namespace TrainerDeckBridge
                         optionId,
                         desiredValue,
                         expectedValue,
+                        fromList,
+                        canStart,
                         completion);
                 }
                 else
                 {
-                    menuReader.BeginExecuteAction(optionId, completion);
+                    menuReader.BeginExecuteAction(optionId, canStart, completion);
                 }
 
                 BridgeLog.Write(
@@ -459,6 +488,23 @@ namespace TrainerDeckBridge
                         "trainer UI dispatch failed: " + cause.Message),
                     commandGeneration);
             }
+        }
+
+        // Python and this local process share the wall clock. Also cap elapsed
+        // queue time monotonically if the clock changes or an older peer omits
+        // its deadline. Once a native operation starts we cannot cancel it.
+        private static Func<bool> CreateQueueGuard(
+            int generation, Func<int> currentGeneration, long expiresAt)
+        {
+            Stopwatch queued = Stopwatch.StartNew();
+            long now = (DateTime.UtcNow - UnixEpoch).Ticks / TimeSpan.TicksPerMillisecond;
+            long remaining = Math.Min(MaxQueueMilliseconds, expiresAt - now);
+            return delegate
+            {
+                return currentGeneration() == generation
+                    && queued.ElapsedMilliseconds < remaining
+                    && (DateTime.UtcNow - UnixEpoch).Ticks / TimeSpan.TicksPerMillisecond < expiresAt;
+            };
         }
 
         private void CompleteCommand(

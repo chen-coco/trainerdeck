@@ -85,10 +85,17 @@ class DiagnosticsTests(unittest.TestCase):
             "core_ready": True, "runtime_ready": True, "settings_writable": True, "runtime_writable": True,
             "trainer_writable": True, "bridge_assets_ready": True, "bindings": 2, "pending_bindings": 1,
             "status": "connected", "connected": True, "game_available": True, "bridge_version": "0.8.6",
-            "selection_snapshot_v2": True, "options": 5, "unknown_options": 1, "pending_commands": 2,
+            "selection_snapshot_v2": True, "guarded_commands": False,
+            "options": 5, "unknown_options": 1, "pending_commands": 2,
             "choice_issues": 2,
         })
         self.assertNotIn("secret", json.dumps(report))
+
+    def test_guarded_commands_requires_both_capabilities(self):
+        features = ["selection_source_v1", "queued_command_guard_v1"]
+        self.assertTrue(self.collect(snapshot={"capabilities": features})["guarded_commands"])
+        for single in features:
+            self.assertFalse(self.collect(snapshot={"capabilities": [single]})["guarded_commands"])
 
     def test_release_candidate_version_survives_redaction(self):
         self.status.update(version="1.0.0-rc.1")

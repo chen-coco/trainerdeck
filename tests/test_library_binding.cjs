@@ -55,12 +55,12 @@ function harness(overrides = {}) {
   const reused = harness();
   assert.equal(await reused.bind(), true);
   assert.equal(reused.calls.some(([name]) => name === "download"), false, "library binding must never download again");
-  assert.deepEqual(reused.calls.find(([name]) => name === "prepare").slice(1), [10, "local", installation.folder], "prepare the exact selected folder");
+  assert.deepEqual(reused.calls.find(([name]) => name === "prepare").slice(1), [10, "local", installation.folder, true], "preview only for the exact selected folder");
   const bindingCall = reused.calls.find(([name]) => name === "bind");
-  assert.equal(bindingCall.at(-1), true);
+  assert.deepEqual(bindingCall.slice(-2), [true, true], "persist pending recovery and activate together");
   assert.deepEqual(reused.calls.find(([name]) => name === "confirm"), ["confirm", 10, "local", "now"]);
   assert.ok(reused.calls.findIndex(([name]) => name === "confirm") > reused.calls.findIndex(([name]) => name === "write"));
-  assert.equal(bindingCall.at(-2), installation.folder, "persist the exact selected installation");
+  assert.equal(bindingCall.at(-3), installation.folder, "persist the exact selected installation");
   assert.ok(reused.calls.indexOf(bindingCall) < reused.calls.findIndex(([name]) => name === "write"), "record recovery data before changing Steam launch options");
   assert.equal(reused.context.installInFlight.current, null);
   assert.equal(reused.context.bindingRef.current, installation);

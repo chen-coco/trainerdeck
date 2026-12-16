@@ -20,6 +20,7 @@ export interface TrainerHealth {
   status: TrainerRuntimeStatus | "idle" | "unknown";
   connected: boolean;
   selection_snapshot_v2: boolean;
+  guarded_commands: boolean;
   options: number;
   unknown_options: number;
   choice_issues: number;
@@ -236,7 +237,7 @@ export interface SteamTarget {
   targetType: "steam" | "shortcut";
   launchOptionsField: "app" | "shortcut";
   launchOptions: string;
-  appLaunchOptions: string;
+  appLaunchOptions?: string;
   shortcutLaunchOptions?: string;
   running: boolean;
   shortcutExe?: string;

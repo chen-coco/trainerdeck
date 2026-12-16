@@ -15,7 +15,9 @@ export function compatibility(report: TrainerHealth) {
     if (report.status === "disconnected") return t("同步连接已断开", "Bridge disconnected");
     return t("尚未连接，兼容性待确认", "Not connected. Compatibility unknown");
   }
-  if (!report.selection_snapshot_v2) return t("请升级同步组件并重启游戏", "Upgrade the bridge and restart the game");
+  if (!report.selection_snapshot_v2 || !report.guarded_commands) {
+    return t("请升级同步组件并重启游戏", "Upgrade the bridge and restart the game");
+  }
   if (!report.game_available) return t("同步已连接，等待游戏", "Connected. Waiting for the game");
   if (!report.options) return t("尚未读到菜单", "Waiting for menu data");
   if (report.unknown_options || report.choice_issues) {

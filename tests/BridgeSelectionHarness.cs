@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Resources;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 
 // Real WPF controls exercise visibility and selection semantics even without a
 // downloaded trainer. An optional UI assembly runs the same checks on FLiNG.
@@ -87,6 +88,7 @@ internal static class BridgeSelectionHarness
             Application app = new Application();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             CheckChoiceSnapshots(bridge, readerType);
+            CheckQueuedCommands(bridge, readerType);
             Assembly ui = args.Length > 1 && args[1] != "--fixture"
                 ? Assembly.LoadFrom(Path.GetFullPath(args[1])) : null;
             if (ui != null) LoadThemes(app, ui);
@@ -143,37 +145,37 @@ internal static class BridgeSelectionHarness
             Call(reader, "ReportMenuPayload", chinese, english);
             CheckMenu(reader);
 
-            object result = Call(reader, "ExecuteValueOnUiThread", "save_location", "山谷营地", "1");
+            object result = Call(reader, "ExecuteValueOnUiThread", "save_location", "山谷营地", "1", false);
             Check((string)Get(result, "status") == "applied" && calls == 1, "save invokes once");
             Check(invokedId == "save_location" && invokedValue == "山谷营地", "native reads the new name");
             object snapshot = Call(reader, "Capture");
             Check(((IList)Get(Option(snapshot, "teleport"), "choices")).Contains("山谷营地"), "new native list is republished");
 
-            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "山谷营地", "1");
+            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "山谷营地", "1", true);
             Check((string)Get(result, "status") == "applied" && calls == 2 && invokedValue == "山谷营地", "select and teleport");
-            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "山谷营地", "山谷营地");
+            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "山谷营地", "山谷营地", true);
             Check((string)Get(result, "status") == "applied" && calls == 3, "unchanged selection still invokes");
             // Exercise a genuinely selection-only control separately, without
             // overriding the original trainer's editable defaults above.
             teleportBox.IsEditable = false;
-            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "不存在的位置", "山谷营地");
+            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "不存在的位置", "山谷营地", false);
             Check((string)Get(result, "error") == "choice-unavailable" && calls == 3, "reject unlisted read-only selection");
             teleportBox.IsEditable = true;
             Call(teleport, "SetInputValue", "2");
-            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "1", "山谷营地");
+            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "1", "山谷营地", false);
             Check((string)Get(result, "error") == "expected-value-changed" && calls == 3, "reject stale selection");
 
             result = Call(reader, "ExecuteActionOnUiThread", "teleport_to_waypoint");
             Check((string)Get(result, "status") == "applied" && calls == 4 && invokedId == "teleport_to_waypoint", "marker action needs no input");
-            result = Call(reader, "ExecuteValueOnUiThread", "save_location", "山谷营地!!", "山谷营地");
+            result = Call(reader, "ExecuteValueOnUiThread", "save_location", "山谷营地!!", "山谷营地", false);
             Check((string)Get(result, "status") == "applied" && calls == 5, "native selection reset after deletion is accepted");
             Check((string)Call(save, "GetInputValue") == "" && !saveBox.Items.Contains("山谷营地"), "deletion is not rolled back");
             snapshot = Call(reader, "Capture");
             Check(!((IList)Get(Option(snapshot, "teleport"), "choices")).Contains("山谷营地"), "removed choices are republished");
 
-            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "12", "2");
+            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "12", "2", false);
             Check((string)Get(result, "status") == "applied" && calls == 6 && invokedValue == "12", "editable teleport accepts a typed number outside the list");
-            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "0012", "12");
+            result = Call(reader, "ExecuteValueOnUiThread", "teleport", "0012", "12", false);
             Check((string)Get(result, "status") == "applied" && calls == 7 && invokedValue == "0012", "typed numeric names preserve leading zeros");
 
             window.m_cheat_options_area.Children.Clear();
@@ -204,13 +206,84 @@ internal static class BridgeSelectionHarness
         }
     }
 
+    private sealed class Receipt
+    {
+        public object Result;
+        public void Complete<T>(T result) { Result = result; }
+    }
+
+    private static void DrainDispatcher()
+    {
+        DispatcherFrame frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(
+            DispatcherPriority.Background, new Action(delegate { frame.Continue = false; }));
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void CheckQueuedCommands(Assembly bridge, Type readerType)
+    {
+        SelectionWindow window = new SelectionWindow();
+        int calls = 0;
+        window.ExecuteTrainerCommand = delegate(string id, string args) { calls++; };
+        VariantChoice control = new VariantChoice();
+        ComboBox box = new ComboBox { IsEditable = true };
+        box.Items.Add("2");
+        control.m_combobox = box;
+        window.m_cheat_options_area.Children.Add(control);
+        object reader = Activator.CreateInstance(readerType, Any, null, new object[] { window }, null);
+        Call(reader, "ReportMenuPayload", "F1 - <combobox default=\"1\">选项 --variant", "F1 - Choice");
+        MethodInfo factory = bridge.GetType("TrainerDeckBridge.BridgeRuntime", true)
+            .GetMethod("CreateQueueGuard", Any);
+        Type resultType = bridge.GetType("TrainerDeckBridge.CommandResult", true);
+        Type callbackType = typeof(Action<>).MakeGenericType(resultType);
+        Receipt receipt = new Receipt();
+        Delegate completion = Delegate.CreateDelegate(callbackType, receipt,
+            typeof(Receipt).GetMethod("Complete").MakeGenericMethod(resultType));
+        int generation = 1;
+        Func<int> current = delegate { return generation; };
+        Action<bool, long> enqueue = delegate(bool fromList, long expiresAt)
+        {
+            receipt.Result = null;
+            object guard = factory.Invoke(null, new object[] { generation, current, expiresAt });
+            Call(reader, "BeginExecuteValue", "variant", "2", "1", fromList, guard, completion);
+            Check(receipt.Result == null, "command waits for the real WPF dispatcher");
+        };
+
+        enqueue(true, long.MaxValue);
+        box.Items.Remove("2");
+        DrainDispatcher();
+        Check((string)Get(receipt.Result, "error") == "choice-unavailable" && calls == 0
+            && control.GetInputValue() == "1", "deleted selection never becomes typed text in the queue");
+
+        enqueue(false, long.MaxValue);
+        generation++;
+        DrainDispatcher();
+        Check((string)Get(receipt.Result, "error") == "ui-command-expired" && calls == 0
+            && control.GetInputValue() == "1", "replaced connection cannot dispatch old commands");
+
+        long now = (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc))
+            .Ticks / TimeSpan.TicksPerMillisecond;
+        enqueue(false, now + 30);
+        System.Threading.Thread.Sleep(60);
+        DrainDispatcher();
+        Check((string)Get(receipt.Result, "error") == "ui-command-expired" && calls == 0
+            && control.GetInputValue() == "1", "expired command never writes or invokes");
+
+        enqueue(false, long.MaxValue);
+        DrainDispatcher();
+        Check((string)Get(receipt.Result, "status") == "applied" && calls == 1
+            && control.GetInputValue() == "2", "typing an unlisted value still dispatches once");
+    }
+
     private static void CheckChoiceSnapshots(Assembly bridge, Type readerType)
     {
         Type factory = bridge.GetType("TrainerDeckBridge.ProtocolFactory", true);
         IDictionary hello = (IDictionary)factory.GetMethod("Hello", Any).Invoke(
             null, new object[] { 1, "token", 1L, "session", "trainer", "ui" });
-        Check((string)hello["bridge_version"] == "0.8.6", "Bridge reports the release version");
+        Check((string)hello["bridge_version"] == "1.0.0", "Bridge reports the release version");
         Check(((IList)hello["capabilities"]).Contains("selection_snapshot_v2"), "choice status is advertised");
+        Check(((IList)hello["capabilities"]).Contains("selection_source_v1"), "choice source is advertised");
+        Check(((IList)hello["capabilities"]).Contains("queued_command_guard_v1"), "queue guard is advertised");
 
         MethodInfo fingerprint = bridge.GetType("TrainerDeckBridge.BridgeRuntime", true)
             .GetMethod("BuildStructureFingerprint", Any);
@@ -234,7 +307,7 @@ internal static class BridgeSelectionHarness
             "a confirmed empty list is ready");
         Check((bool)Get(current, "value_controllable") && (bool)Get(current, "choice_editable"),
             "menu-identified WPF widget allows editing with an empty list");
-        object result = Call(reader, "ExecuteValueOnUiThread", "variant", "001", "1");
+        object result = Call(reader, "ExecuteValueOnUiThread", "variant", "001", "1", false);
         Check((string)Get(result, "status") == "applied" && calls == 1, "editable text dispatches once");
         string before = key();
         Check(before == key(), "unchanged polls remain quiet after a command");
@@ -250,9 +323,9 @@ internal static class BridgeSelectionHarness
         box.IsReadOnly = true;
         Check(before != key() && !(bool)Get(capture(), "choice_editable"),
             "IsReadOnly overrides IsEditable and changes the fingerprint");
-        result = Call(reader, "ExecuteValueOnUiThread", "variant", "other", "001");
+        result = Call(reader, "ExecuteValueOnUiThread", "variant", "other", "001", false);
         Check((string)Get(result, "error") == "choice-unavailable" && calls == 1, "picker rejects unlisted text");
-        result = Call(reader, "ExecuteValueOnUiThread", "variant", "second", "001");
+        result = Call(reader, "ExecuteValueOnUiThread", "variant", "second", "001", true);
         Check((string)Get(result, "status") == "applied" && calls == 2, "picker accepts a listed choice");
         before = key();
         box.Items.Add(" bad");
@@ -275,7 +348,7 @@ internal static class BridgeSelectionHarness
         current = capture();
         Check((string)Get(current, "choice_status") == "partial" && ((IList)Get(current, "choices")).Count == 128,
             "long lists keep a bounded subset");
-        result = Call(reader, "ExecuteValueOnUiThread", "variant", "128", "second");
+        result = Call(reader, "ExecuteValueOnUiThread", "variant", "128", "second", false);
         Check((string)Get(result, "error") == "choice-unavailable" && calls == 2,
             "selection-only submission is checked against the published subset");
         box.Items.Clear();

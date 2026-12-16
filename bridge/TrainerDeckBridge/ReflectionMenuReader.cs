@@ -121,9 +121,11 @@ namespace TrainerDeckBridge
         public void BeginExecuteDesired(
             string optionId,
             bool desired,
+            Func<bool> canStart,
             Action<CommandResult> completion)
         {
             BeginOnUiThread(
+                canStart,
                 delegate
                 {
                     return ExecuteDesiredOnUiThread(optionId, desired);
@@ -135,24 +137,30 @@ namespace TrainerDeckBridge
             string optionId,
             string value,
             string expectedValue,
+            bool fromList,
+            Func<bool> canStart,
             Action<CommandResult> completion)
         {
             BeginOnUiThread(
+                canStart,
                 delegate
                 {
                     return ExecuteValueOnUiThread(
                         optionId,
                         value,
-                        expectedValue);
+                        expectedValue,
+                        fromList);
                 },
                 completion);
         }
 
         public void BeginExecuteAction(
             string optionId,
+            Func<bool> canStart,
             Action<CommandResult> completion)
         {
             BeginOnUiThread(
+                canStart,
                 delegate
                 {
                     return ExecuteActionOnUiThread(optionId);
@@ -239,6 +247,7 @@ namespace TrainerDeckBridge
         }
 
         private void BeginOnUiThread(
+            Func<bool> canStart,
             Func<CommandResult> operation,
             Action<CommandResult> completion)
         {
@@ -256,7 +265,8 @@ namespace TrainerDeckBridge
                 CommandResult result;
                 try
                 {
-                    result = operation();
+                    // Check on the UI thread after waiting in the dispatcher.
+                    result = canStart() ? operation() : Rejected("ui-command-expired");
                     if (result == null)
                     {
                         result = Rejected("ui-command-returned-no-result");
@@ -1068,7 +1078,8 @@ namespace TrainerDeckBridge
         private CommandResult ExecuteValueOnUiThread(
             string optionId,
             string desiredValue,
-            string expectedValue)
+            string expectedValue,
+            bool fromList)
         {
             if (FrameworkCompat.IsNullOrWhiteSpace(optionId))
             {
@@ -1133,6 +1144,7 @@ namespace TrainerDeckBridge
             string validationError = ValidateDesiredValue(
                 option,
                 desiredValue,
+                fromList,
                 out normalizedValue);
             if (validationError != null)
             {
@@ -1459,6 +1471,7 @@ namespace TrainerDeckBridge
         private static string ValidateDesiredValue(
             TrainerOption option,
             string value,
+            bool fromList,
             out string normalized)
         {
             normalized = null;
@@ -1475,13 +1488,17 @@ namespace TrainerDeckBridge
                 return "value-has-control-characters";
             }
 
+            if (fromList && option.kind != "select")
+            {
+                return "choice-unavailable";
+            }
             if (option.kind == "select")
             {
                 if (value.Length == 0 || value != value.Trim() || value.Length > MaxChoiceLength)
                 {
                     return "invalid-choice-value";
                 }
-                if (!option.choice_editable && !option.choices.Contains(value))
+                if ((fromList || !option.choice_editable) && !option.choices.Contains(value))
                 {
                     return "choice-unavailable";
                 }

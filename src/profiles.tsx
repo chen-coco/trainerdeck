@@ -238,7 +238,11 @@ function ProfileControls({
               {review.changes.map((change) => (
                 <div key={change.item.id}>
                   {change.label} · {change.writeValue
-                    ? `${change.previousValue} → ${change.item.value}`
+                    ? change.previous
+                      ? t(`${change.previousValue} → ${change.item.value}，关闭后重新开启`,
+                          `${change.previousValue} → ${change.item.value}, toggle off and back on`)
+                      : t(`${change.previousValue} → ${change.item.value}，同时开启`,
+                          `${change.previousValue} → ${change.item.value}, enable`)
                     : t("开启", "Enable")}
                 </div>
               ))}

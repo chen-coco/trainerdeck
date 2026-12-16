@@ -41,6 +41,7 @@ export type TrainerLaunchBindingRecovery = Pick<
   | "candidate_launch_executables"
   | "original_launch_options"
   | "applied_launch_options"
+  | "suspended"
   | "target_type"
   | "launch_options_field"
   | "shortcut_exe"
@@ -128,6 +129,7 @@ export async function restoreTrainerLaunchBinding(
             managedExecutables,
             original,
             record.applied_launch_options,
+            record.suspended,
           ),
     }];
   });
@@ -148,6 +150,7 @@ export async function restoreTrainerLaunchBinding(
       {
         appId: details.appId,
         targetType: details.targetType,
+        shortcutExe: details.shortcutExe,
         launchOptionsField: selected.field,
         launchOptions: selected.current,
       },
@@ -369,8 +372,8 @@ export function TrainerDeckRecoveryPage() {
         <PanelSectionRow>
           <div style={{ fontSize: "12px", lineHeight: 1.5 }}>
             {t(
-              "游戏无需处于运行状态。Steam 游戏与非 Steam 快捷方式都会按各自的启动项类型恢复；可在这里移除 TrainerDeck 写入的启动参数并解除同步绑定。修改器文件不会删除，CheatDeck 和用户自己的其他启动参数会保留。",
-              "The game does not need to be running. Steam games and Non-Steam shortcuts are restored using their respective launch option types. You can remove parameters written by TrainerDeck and disconnect synchronization here. Trainer files, CheatDeck parameters, and your other launch options are preserved.",
+              "游戏无需运行。恢复会解除绑定并保留修改器文件和原始启动参数。若已开启自动添加，请在游戏偏好中关闭，避免下次启动时重新绑定。",
+              "The game can be closed. Recovery removes the binding and keeps trainer files and original launch options. Turn off automatic setup in game preferences to prevent rebinding on the next launch.",
             )}
           </div>
         </PanelSectionRow>

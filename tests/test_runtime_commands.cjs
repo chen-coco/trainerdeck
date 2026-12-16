@@ -33,13 +33,15 @@ new Function("exports", "require", transpile("src/runtime-commands.ts"))(api, (n
   const option = { id: "save_location", value: "1" };
   await api.sendRuntimeCommand(current, option, { kind: "toggle", desired: true });
   await api.sendRuntimeCommand(current, option, { kind: "value", value: "01" });
+  await api.sendRuntimeCommand(current, option, { kind: "value", value: "01", fromList: true });
   await api.sendRuntimeCommand(current, option, { kind: "action" });
   assert.deepEqual(calls, [
     ["toggle", 11, "s1", "save_location", true, 70],
-    ["value", 11, "s1", "save_location", "01", "1", 70],
+    ["value", 11, "s1", "save_location", "01", "1", 70, false],
+    ["value", 11, "s1", "save_location", "01", "1", 70, true],
     ["action", 11, "s1", "save_location", 70],
   ]);
-  assert.deepEqual(deadlines, [8000, 16000, 8000]);
+  assert.deepEqual(deadlines, [8000, 16000, 16000, 8000]);
   for (const mismatch of [{ session_id: "s2" }, { epoch: 33 }, { trainer_sha256: "def" },
     { revision: 1 }, { connected: false }, { app_id: 12 }]) {
     reply = { ...current, ...mismatch };

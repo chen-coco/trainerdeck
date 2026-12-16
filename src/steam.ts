@@ -1041,6 +1041,10 @@ export async function resolveManualSteamSearch(
   };
 }
 
+function hasShortcutExe(details?: AppDetails): boolean {
+  return typeof details?.strShortcutExe === "string" && details.strShortcutExe.trim().length > 0;
+}
+
 function readAppDetailsInternal(
   appId: number,
   timeoutMs: number,
@@ -1086,11 +1090,11 @@ function readAppDetailsInternal(
       }
       const overview = window.appStore?.GetAppOverviewByAppID(appId);
       const targetType = detectSteamTargetType(appId, details) ?? "steam";
-      const hasAppLaunchOptions =
-        typeof details?.strLaunchOptions === "string";
-      const appLaunchOptions = hasAppLaunchOptions
+      // Keep an absent field distinct from a confirmed empty field during
+      // recovery, especially when a legacy client only exposes shortcut data.
+      const appLaunchOptions = typeof details?.strLaunchOptions === "string"
         ? details.strLaunchOptions
-        : "";
+        : undefined;
       const shortcutLaunchOptions =
         typeof details?.strShortcutLaunchOptions === "string"
           ? details.strShortcutLaunchOptions
@@ -1098,14 +1102,14 @@ function readAppDetailsInternal(
       // CheatDeck and current Steam clients use the common app launch-options
       // field for both store apps and non-Steam shortcuts. Older clients can
       // expose only the shortcut-specific field, so retain that as a fallback.
-      const launchOptionsField = hasAppLaunchOptions
+      const launchOptionsField = appLaunchOptions !== undefined
         ? "app"
         : targetType === "shortcut" && shortcutLaunchOptions !== undefined
           ? "shortcut"
           : "app";
       const launchOptions = launchOptionsField === "shortcut"
         ? shortcutLaunchOptions ?? ""
-        : appLaunchOptions;
+        : appLaunchOptions ?? "";
       resolve({
         appId,
         name:
@@ -1146,20 +1150,10 @@ function readAppDetailsInternal(
           : targetType === "steam"
             ? hasAppLaunchOptions
             : false;
-        const hasShortcutMetadata = targetType !== "shortcut" ||
-          typeof latestDetails.strShortcutLaunchOptions === "string" ||
-          (typeof latestDetails.strShortcutExe === "string" &&
-            latestDetails.strShortcutExe.trim().length > 0) ||
-          (typeof latestDetails.strShortcutStartDir === "string" &&
-            latestDetails.strShortcutStartDir.trim().length > 0);
-        const hasShortcutIdentity = targetType !== "shortcut" ||
-          (typeof latestDetails.strShortcutExe === "string" &&
-            latestDetails.strShortcutExe.trim().length > 0) ||
-          (typeof latestDetails.strShortcutStartDir === "string" &&
-            latestDetails.strShortcutStartDir.trim().length > 0);
-        const ready = requireLaunchOptions
-          ? hasLaunchOptions
-          : hasShortcutMetadata;
+        // Steam can deliver the start directory before the executable.
+        // A directory alone cannot distinguish two shortcuts in that folder.
+        const hasShortcutIdentity = targetType !== "shortcut" || hasShortcutExe(latestDetails);
+        const ready = !requireLaunchOptions || hasLaunchOptions;
         const waitingForPreferredShortcutField = targetType === "shortcut" &&
           !hasAppLaunchOptions;
         if (
@@ -1179,6 +1173,9 @@ function readAppDetailsInternal(
             }
             const settledType = detectSteamTargetType(appId, latestDetails) ??
               "steam";
+            if (requireLaunchOptions && settledType === "shortcut" && !hasShortcutExe(latestDetails)) {
+              return; // Keep accepting identity callbacks until the actual deadline.
+            }
             const settledHasLaunchOptions = settledType === "shortcut"
               ? typeof latestDetails.strLaunchOptions === "string" ||
                 typeof latestDetails.strShortcutLaunchOptions === "string"
@@ -1193,7 +1190,13 @@ function readAppDetailsInternal(
     if (!finished) {
       timer = window.setTimeout(
         () => {
-          if (requireLaunchOptions) {
+          if (requireLaunchOptions && detectSteamTargetType(appId, latestDetails) === "shortcut" &&
+              !hasShortcutExe(latestDetails)) {
+            finish(undefined, new Error(t(
+              "未能读取非 Steam 快捷方式的可执行文件，请核对目标后重试",
+              "Could not read the Non-Steam shortcut executable. Check the target and retry.",
+            )));
+          } else if (requireLaunchOptions) {
             finish(
               undefined,
               new Error(t(
@@ -1226,8 +1229,7 @@ function detectSteamTargetType(
     return "shortcut";
   }
   if (
-    (typeof details?.strShortcutExe === "string" &&
-      details.strShortcutExe.trim().length > 0) ||
+    hasShortcutExe(details) ||
     (typeof details?.strShortcutStartDir === "string" &&
       details.strShortcutStartDir.trim().length > 0)
   ) {
@@ -1537,7 +1539,7 @@ export function hasCheatDeckLaunchConfiguration(
 ): boolean {
   return [
     target.launchOptions,
-    target.appLaunchOptions,
+    target.appLaunchOptions ?? "",
     target.shortcutLaunchOptions ?? "",
   ].some(hasManagedTrainerLaunchOptions);
 }
@@ -1638,6 +1640,21 @@ export function buildTrainerLaunchOptions(
     : `${managed} %command% ${preserved}`;
 }
 
+// Restoring a pre-existing CheatDeck line on suspend would launch the same
+// trainer again. Keep the original intact for unbinding and strip only the
+// validated single-trainer configuration for the disabled launch.
+export function suspendedLaunchOptions(original: string, executable: string): string {
+  if (!hasManagedTrainerLaunchOptions(original)) return original;
+  const detected = detectCheatDeckTrainerExecutable(original);
+  if (!detected || !executable || detected !== normalizedLinuxPath(executable)) {
+    throw new Error(t(
+      "原启动项中还有其他修改器设置，无法安全临时禁用。请先核对启动项。",
+      "The original launch options contain another trainer configuration. Check them before disabling.",
+    ));
+  }
+  return removeTrainerLaunchOptions(original);
+}
+
 export interface TrainerLaunchRecovery {
   launchOptions: string;
   changed: boolean;
@@ -1650,6 +1667,7 @@ export function recoverTrainerLaunchOptions(
   executable: string | readonly string[],
   originalLaunchOptions?: string | null,
   appliedLaunchOptions = "",
+  suspended = false,
 ): TrainerLaunchRecovery {
   const originalSaved = originalLaunchOptions !== null &&
     originalLaunchOptions !== undefined;
@@ -1658,7 +1676,10 @@ export function recoverTrainerLaunchOptions(
   const candidates = (Array.isArray(executable) ? executable : [executable])
     .filter((candidate): candidate is string => candidate.length > 0);
 
-  if (originalSaved && appliedMatches) {
+  const suspendedMatch = suspended && originalSaved &&
+    detectCheatDeckTrainerExecutable(originalLaunchOptions) !== null &&
+    existing.trim() === removeTrainerLaunchOptions(originalLaunchOptions);
+  if (originalSaved && (appliedMatches || suspendedMatch)) {
     return {
       launchOptions: originalLaunchOptions,
       changed: existing !== originalLaunchOptions,
@@ -1742,12 +1763,23 @@ export async function writeLaunchOptionsSafely(
     SteamTarget,
     | "appId"
     | "targetType"
+    | "shortcutExe"
     | "launchOptionsField"
     | "launchOptions"
   >,
   nextLaunchOptions: string,
   timeoutMs = 5000,
 ): Promise<void> {
+  const expectedExe = observed.shortcutExe?.trim();
+  const checkShortcut = (target: SteamTarget) => {
+    if (observed.targetType === "shortcut" &&
+        (!expectedExe || target.shortcutExe?.trim() !== expectedExe)) {
+      throw new Error(t(
+        "无法确认非 Steam 快捷方式的可执行文件与原目标一致，请核对启动项",
+        "Could not verify the original Non-Steam shortcut executable. Check the launch options.",
+      ));
+    }
+  };
   const beforeWrite = await readAppDetails(observed.appId, timeoutMs);
   if (beforeWrite.targetType !== observed.targetType) {
     throw new Error(t(
@@ -1755,6 +1787,7 @@ export async function writeLaunchOptionsSafely(
       "The Steam target type changed during the operation. Writing was stopped.",
     ));
   }
+  checkShortcut(beforeWrite);
   const beforeValue = observed.launchOptionsField === "shortcut"
     ? beforeWrite.shortcutLaunchOptions
     : beforeWrite.appLaunchOptions;
@@ -1782,6 +1815,7 @@ export async function writeLaunchOptionsSafely(
         "The Steam target type changed while writing, so the launch options cannot be confirmed safely.",
       ));
     }
+    checkShortcut(confirmed);
     lastValue = observed.launchOptionsField === "shortcut"
       ? confirmed.shortcutLaunchOptions
       : confirmed.appLaunchOptions;

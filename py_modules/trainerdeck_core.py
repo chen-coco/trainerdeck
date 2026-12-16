@@ -24,11 +24,12 @@ import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from functools import wraps
+from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 
-PLUGIN_VERSION = "1.0.0-rc.1"
+PLUGIN_VERSION = "1.0.0"
 SCHEMA_VERSION = 3
 SETTINGS_FILENAME = "settings.json"
 BINDINGS_FILENAME = "bindings.json"
@@ -590,9 +591,13 @@ class TrainerDeckCore:
             raise TrainerDeckError("设置格式无效")
         current = self.get_settings()
         if "trainer_root" in settings:
-            current["trainer_root"] = str(
-                self._validated_trainer_root(settings["trainer_root"])
-            )
+            new_root = str(self._validated_trainer_root(settings["trainer_root"]))
+            if new_root != current["trainer_root"] and any(
+                binding.get("active", True) and not binding.get("installation_folder")
+                for binding in self._strict_bindings().values()
+            ):
+                raise TrainerDeckError("旧版绑定缺少安装目录，请先恢复并解除旧版绑定再更换下载目录")
+            current["trainer_root"] = new_root
         if "auto_search_and_add" in settings:
             if not isinstance(settings["auto_search_and_add"], bool):
                 raise TrainerDeckError("auto_search_and_add 必须是布尔值")
@@ -922,8 +927,13 @@ class TrainerDeckCore:
                     raise TrainerDeckError("下载重定向到了非 HTTPS 地址")
                 if official_only and not self._official_url(final_url):
                     raise TrainerDeckError("官方来源跳转到了非官方域名")
+                if getattr(response, "status", None) == 206:
+                    raise TrainerDeckError("服务器只返回了部分文件，请重新下载")
                 length_header = response.headers.get("Content-Length")
-                if length_header and int(length_header) > max_bytes:
+                expected_size = int(length_header) if length_header is not None else None
+                if expected_size is not None and expected_size < 0:
+                    raise TrainerDeckError("下载文件长度无效")
+                if expected_size is not None and expected_size > max_bytes:
                     raise TrainerDeckError("文件超过安全下载大小上限")
                 suggested_name = self._content_disposition_name(response)
                 content_type = response.headers.get_content_type()
@@ -937,8 +947,12 @@ class TrainerDeckCore:
                             raise TrainerDeckError("文件超过安全下载大小上限")
                         digest.update(chunk)
                         output.write(chunk)
+                # A bounded HTTPResponse.read() can reach EOF without raising
+                # IncompleteRead. Do not install a truncated direct EXE as valid.
+                if expected_size is not None and written != expected_size:
+                    raise TrainerDeckError("下载文件不完整，请重新下载")
                 return suggested_name, content_type, digest.hexdigest()
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+        except (TrainerDeckError, HTTPException, OSError, ValueError) as error:
             destination.unlink(missing_ok=True)
             if isinstance(error, TrainerDeckError):
                 raise
@@ -1231,6 +1245,52 @@ class TrainerDeckCore:
         record["executable"] = str(executable)
         return record
 
+    def _read_installation(self, metadata_path: Path) -> dict[str, Any] | None:
+        """Isolate one damaged installation without masking binding-file errors."""
+        try:
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if not isinstance(metadata, dict) or not isinstance(metadata.get("id"), str) or not metadata["id"]:
+                return None
+            relative = metadata.get("executable_relative")
+            if not isinstance(relative, str) or not relative:
+                return None
+            folder = metadata_path.parent
+            # Older manifests can omit optional fields or store nulls.
+            record = self._installation_record(
+                folder, {key: value for key, value in metadata.items() if value is not None},
+            )
+            for field, value in record.items():
+                if field == "schema_version":
+                    if type(value) is not int:
+                        return None
+                    continue
+                if not isinstance(value, str) or "\0" in value:
+                    return None
+                value.encode("utf-8")
+            executable = Path(record["executable"])
+            if executable.is_file() and _is_within(executable.resolve(), folder.resolve()):
+                return record
+        except (OSError, ValueError, RuntimeError):
+            # Includes truncated UTF-8, JSON errors and excessive nesting.
+            pass
+        return None
+
+    def _saved_installation(self, binding: dict[str, Any]) -> dict[str, Any] | None:
+        """A new download location does not move previously bound files."""
+        saved = binding.get("installation_folder")
+        if not saved or not binding.get("active", True):
+            return None
+        try:
+            folder = self._validated_trainer_root(saved)
+            if folder != Path(saved):
+                return None
+            record = self._read_installation(folder / METADATA_FILENAME)
+        except (OSError, ValueError, RuntimeError):
+            return None
+        if record and record["id"] == (binding.get("installation_id") or binding.get("id")):
+            return record
+        return None
+
     @_serialized_state
     def list_installed(self) -> list[dict[str, Any]]:
         settings = self.get_settings()
@@ -1244,15 +1304,8 @@ class TrainerDeckCore:
                 for name in metadata_path.relative_to(root).parts
             ):
                 continue
-            metadata = _read_json(metadata_path, {})
-            if (
-                not isinstance(metadata, dict)
-                or not isinstance(metadata.get("id"), str)
-                or not metadata["id"]
-            ):
-                continue
-            record = self._installation_record(metadata_path.parent, metadata)
-            if Path(record["executable"]).is_file():
+            record = self._read_installation(metadata_path)
+            if record is not None:
                 records.append(record)
         records.sort(
             key=lambda record: str(record.get("installed_at") or ""),
@@ -1277,6 +1330,13 @@ class TrainerDeckCore:
             ),
             None,
         )
+        if installation is None and folder:
+            for binding in self._strict_bindings().values():
+                if (binding.get("installation_folder") == folder
+                        and (binding.get("installation_id") or binding.get("id")) == wanted):
+                    installation = self._saved_installation(binding)
+                    if installation is not None:
+                        break
         if installation is None:
             raise TrainerDeckError("找不到已安装修改器")
         return installation
@@ -1471,7 +1531,13 @@ class TrainerDeckCore:
             except FileNotFoundError:
                 if self.bindings_path.is_symlink():
                     raise
-                return {}
+                try:
+                    self.bindings_backup_path.lstat()
+                except FileNotFoundError:
+                    return {}
+                # A backup may predate a deliberate removal. Never silently
+                # revive it or overwrite it as if this were a fresh install.
+                raise ValueError("missing primary binding file")
             bindings = json.loads(source, object_pairs_hook=unique_fields)
             if not isinstance(bindings, dict):
                 raise ValueError("invalid bindings object")
@@ -1515,6 +1581,11 @@ class TrainerDeckCore:
         """Keep the previous verified recovery data, including on the first bind."""
         if self._strict_bindings() != previous:
             raise TrainerDeckError("绑定记录已变化，请刷新后重试")
+        if not previous and not self.bindings_path.exists():
+            # Establish an empty primary before creating the first backup.
+            # If publishing the first binding fails, a retry can distinguish
+            # this fresh install from a lost primary with real recovery data.
+            _atomic_write_json(self.bindings_path, {})
         _atomic_write_json(self.bindings_backup_path, previous or updated)
         _atomic_write_json(self.bindings_path, updated)
 
@@ -2010,6 +2081,8 @@ class TrainerDeckCore:
                 value.get("installation_id") or value.get("id"),
                 value.get("installation_folder") or "",
             )
+            if installation is None:
+                installation = self._saved_installation(value)
             if active_only and (installation is None or not value.get("active", True)):
                 continue
             record = self._binding_record(int(key), value, installation)

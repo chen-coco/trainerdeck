@@ -67,6 +67,11 @@ class TrainerRuntimeError(RuntimeError):
     """A user-facing runtime/bridge failure."""
 
 
+def _command_deadline_ms() -> int:
+    """Absolute local deadline for starting this phase on the native UI thread."""
+    return int((time.time() + COMMAND_TIMEOUT_SECONDS) * 1000)
+
+
 async def _read_frame(reader: asyncio.StreamReader) -> dict[str, Any]:
     header = await reader.readexactly(4)
     (length,) = struct.unpack("<I", header)
@@ -499,7 +504,13 @@ class TrainerRuntimeManager:
         self,
         app_id: int,
         installation: dict[str, Any],
+        *,
+        preview_only: bool = False,
+        commit_binding: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        """Preview without mutation or publish with an optional storage commit."""
+        if preview_only and commit_binding is not None:
+            raise TrainerRuntimeError("预览同步组件时不能提交绑定")
         try:
             numeric_app_id = int(app_id)
         except (TypeError, ValueError) as error:
@@ -519,6 +530,8 @@ class TrainerRuntimeManager:
                 numeric_app_id,
                 installation,
                 lifecycle_generation,
+                preview_only,
+                commit_binding,
             )
 
     def _prepare_bridge_locked(
@@ -526,6 +539,8 @@ class TrainerRuntimeManager:
         numeric_app_id: int,
         installation: dict[str, Any],
         lifecycle_generation: int,
+        preview_only: bool,
+        commit_binding: Callable[[str], None] | None,
     ) -> dict[str, Any]:
 
         folder = Path(str(installation.get("folder") or "")).resolve()
@@ -545,8 +560,27 @@ class TrainerRuntimeManager:
                 f"{owner_app_id} 使用，请先解除原绑定"
             )
 
+        launcher = folder / "TrainerDeckBridgeLauncher.exe"
         error = self._asset_error()
+        if preview_only:
+            return {
+                "app_id": numeric_app_id,
+                "supported": not error,
+                "status": "unsupported" if error else "not_prepared",
+                "reason": error,
+                "launch_executable": str(executable if error else launcher),
+                "trainer_sha256": "",
+            }
+
+        def commit() -> None:
+            if not self._lifecycle_is_current(lifecycle_generation):
+                raise TrainerRuntimeError("bridge 后端已停止，未提交准备结果")
+            if commit_binding is not None:
+                commit_binding(str(executable if error else launcher))
+
         if error:
+            commit()
+            self._release_installation_owner(numeric_app_id)
             self._tokens.pop(numeric_app_id, None)
             prepared = {
                 "app_id": numeric_app_id,
@@ -578,27 +612,12 @@ class TrainerRuntimeManager:
             folder,
             manifest_path,
             manifest,
+            commit,
         )
-        if (
-            not self.running
-            or lifecycle_generation != self._lifecycle_generation
-        ):
-            raise TrainerRuntimeError("bridge 后端已停止，未提交准备结果")
-
-        previous_installation_key = self._owned_installations.get(
-            numeric_app_id
-        )
-        if (
-            previous_installation_key
-            and previous_installation_key != installation_key
-            and self._installation_owners.get(previous_installation_key)
-            == numeric_app_id
-        ):
-            self._installation_owners.pop(previous_installation_key, None)
+        self._release_installation_owner(numeric_app_id)
         self._installation_owners[installation_key] = numeric_app_id
         self._owned_installations[numeric_app_id] = installation_key
         self._tokens[numeric_app_id] = token
-        launcher = folder / "TrainerDeckBridgeLauncher.exe"
         prepared = {
             "app_id": numeric_app_id,
             "installation_id": str(installation.get("id") or ""),
@@ -674,17 +693,25 @@ class TrainerRuntimeManager:
         )
         return f"folder:{physical_folder}"
 
+    def _release_installation_owner(self, app_id: int) -> None:
+        """Called with _prepare_lock held, after a successful commit."""
+        key = self._owned_installations.pop(app_id, None)
+        if key and self._installation_owners.get(key) == app_id:
+            self._installation_owners.pop(key, None)
+
     def _deploy_bridge_files(
         self,
         folder: Path,
         manifest_path: Path,
         manifest: dict[str, Any],
+        commit: Callable[[], None],
     ) -> list[str]:
         """Stage and atomically publish Host, Cecil, and the launch manifest."""
         transaction_id = uuid.uuid4().hex
         replacements: list[dict[str, Any]] = []
         obsolete_moves: list[tuple[Path, Path]] = []
         copied: list[str] = []
+        committing = False
 
         try:
             for name in BRIDGE_ASSET_FILENAMES:
@@ -753,7 +780,11 @@ class TrainerRuntimeManager:
                 )
                 os.replace(obsolete, backup)
                 obsolete_moves.append((obsolete, backup))
-        except (OSError, shutil.Error) as error:
+            # Storage validates the actual launcher path. Keep all previous
+            # files available for rollback until its pending record is durable.
+            committing = True
+            commit()
+        except Exception as error:
             rollback_errors: list[str] = []
             for destination, backup in reversed(obsolete_moves):
                 try:
@@ -777,6 +808,8 @@ class TrainerRuntimeManager:
                     replacement["backup"].unlink(missing_ok=True)
                 except OSError:
                     pass
+            if committing and not rollback_errors:
+                raise
             detail = ""
             if rollback_errors:
                 detail = "；部分旧文件未能自动恢复"
@@ -892,16 +925,7 @@ class TrainerRuntimeManager:
         with self._prepare_lock:
             self._prepared.pop(numeric_app_id, None)
             self._tokens.pop(numeric_app_id, None)
-            installation_key = self._owned_installations.pop(
-                numeric_app_id,
-                None,
-            )
-            if (
-                installation_key
-                and self._installation_owners.get(installation_key)
-                == numeric_app_id
-            ):
-                self._installation_owners.pop(installation_key, None)
+            self._release_installation_owner(numeric_app_id)
         await self.invalidate_app(numeric_app_id)
         await self.emit_snapshot(numeric_app_id)
 
@@ -1286,6 +1310,7 @@ class TrainerRuntimeManager:
                 "request_id": request["request_id"],
                 "option_id": request["option_id"],
                 "value": request["value"],
+                "from_list": request["from_list"],
                 "expected_value": request["expected_value"],
                 "expected_bridge_revision": session["bridge_revision"],
             }
@@ -1304,6 +1329,7 @@ class TrainerRuntimeManager:
         request["phase_sent_bridge_revision"] = int(
             session["bridge_revision"]
         )
+        frame["expires_at_ms"] = _command_deadline_ms()
         await _write_frame(writer, frame, lock)
         self._arm_command_timeout(session, request)
 
@@ -1336,19 +1362,28 @@ class TrainerRuntimeManager:
                 await self._send_value_transaction_command(session, request)
             return False
 
+        value_matches = (
+            option.get("value") == request["value"]
+            if option.get("value_type") == "text"
+            else self._value_matches(option.get("value"), request["value"])
+        )
+        if (
+            request.get("apply_mode") == "stage_then_toggle"
+            and (request.get("value_snapshot_confirmed") or phase == "turning_on")
+            and not value_matches
+        ):
+            # A newer manual edit supersedes the earlier echo, even when the
+            # matching write receipt is still in transit.
+            self._finish_pending(session, request_id, "修改器数值已经变化，请重试")
+            return True
+
         if phase == "writing_value":
             # A choice action can update its own selection/list (for example,
             # deleting a saved location). Confirm invocation plus a fresh
             # snapshot, rather than waiting for the old selection to reappear.
             if request.get("kind") == "select" and option.get("kind") == "select":
                 request["value_snapshot_confirmed"] = True
-            if (
-                option.get("value_type") == "text"
-                and option.get("value") == request["value"]
-            ) or (
-                option.get("value_type") != "text"
-                and self._value_matches(option.get("value"), request["value"])
-            ):
+            if value_matches:
                 request["value_snapshot_confirmed"] = True
             if not (
                 request.get("value_receipt_confirmed")
@@ -1601,6 +1636,7 @@ class TrainerRuntimeManager:
                     "request_id": request_id,
                     "option_id": option_id,
                     "desired": desired,
+                    "expires_at_ms": _command_deadline_ms(),
                     "expected_bridge_revision": session["bridge_revision"],
                 },
                 lock,
@@ -1636,6 +1672,7 @@ class TrainerRuntimeManager:
         value: str,
         expected_value: str,
         expected_revision: int,
+        from_list: bool = False,
     ) -> dict[str, Any]:
         try:
             numeric_app_id = int(app_id)
@@ -1644,6 +1681,8 @@ class TrainerRuntimeManager:
             raise TrainerRuntimeError("修改器数值请求无效") from error
         if not isinstance(value, str) or not isinstance(expected_value, str):
             raise TrainerRuntimeError("修改器数值必须是文本格式")
+        if not isinstance(from_list, bool):
+            raise TrainerRuntimeError("下拉选项来源无效")
         if (
             "\x00" in value
             or "\x00" in expected_value
@@ -1682,6 +1721,11 @@ class TrainerRuntimeManager:
             raise TrainerRuntimeError("修改器菜单中没有这个项目")
         if not option.get("value_controllable"):
             raise TrainerRuntimeError("这个修改项尚不支持写入数值")
+        if from_list:
+            if option.get("kind") != "select" or desired_value not in option["choices"]:
+                raise TrainerRuntimeError("所选项已失效，请重新选择或手动输入")
+            if "selection_source_v1" not in session["capabilities"]:
+                raise TrainerRuntimeError("当前 Bridge 无法复核下拉选项，请更新并重启修改器")
         if (
             option.get("kind") == "select"
             and not option.get("choice_editable")
@@ -1758,6 +1802,7 @@ class TrainerRuntimeManager:
             "option_id": option_id,
             "operation": "value",
             "value": desired_value,
+            "from_list": from_list,
             "kind": option["kind"],
             "expected_value": current_value,
             "apply_mode": apply_mode,
@@ -1865,6 +1910,7 @@ class TrainerRuntimeManager:
                     "session_id": session_id,
                     "request_id": request_id,
                     "option_id": option_id,
+                    "expires_at_ms": _command_deadline_ms(),
                     "expected_bridge_revision": session["bridge_revision"],
                 },
                 lock,

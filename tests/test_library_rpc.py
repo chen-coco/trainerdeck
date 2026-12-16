@@ -202,6 +202,107 @@ class LibraryRpcTests(unittest.IsolatedAsyncioTestCase):
             "revisions": runtime._revisions,
         })
 
+    async def deferred_bind(self, installation, preview):
+        return await self.plugin.bind_trainer(
+            1234, installation["id"], preview["launch_executable"],
+            "MANGOHUD=1 %command%", "new launch", "Game", "steam", "", "app",
+            installation["folder"], True, True,
+        )
+
+    async def test_preview_does_not_displace_an_existing_game_or_claim_a_candidate(self):
+        current, candidate = await self.download(), await self.download("v2")
+        old = await self.prepare_and_bind(current)
+        before = self.runtime_ownership()
+        args = candidate["id"], candidate["folder"]
+        preview = await self.plugin.prepare_trainer_bridge(1234, *args, True)
+        self.assertTrue(preview["supported"])
+        self.assertFalse(Path(preview["launch_executable"]).exists())
+        self.assertEqual(before, self.runtime_ownership())
+        self.assertEqual(old, await self.plugin.get_binding(1234))
+        # An abandoned preview must never prevent another game from using it.
+        self.assertTrue((await self.plugin.prepare_trainer_bridge(4567, *args))["supported"])
+        with self.assertRaisesRegex(TrainerRuntimeError, "AppID 4567"):
+            await self.deferred_bind(candidate, preview)
+        self.assertEqual(old, await self.plugin.get_binding(1234))
+
+    async def test_failed_deferred_commit_restores_files_owner_and_existing_session(self):
+        current, candidate = await self.download(), await self.download("v2")
+        old = await self.prepare_and_bind(current)
+        core = self.plugin._ensure_core()
+        runtime = self.plugin.runtime
+        with mock.patch.dict(runtime._sessions, {1234: {"connected": True, "pending": {}}}):
+            before = self.runtime_ownership()
+            for selected in (current, candidate):
+                folder = Path(selected["folder"])
+                files = {path.name: path.read_bytes() for path in folder.iterdir()}
+                preview = await self.plugin.prepare_trainer_bridge(
+                    1234, selected["id"], selected["folder"], True,
+                )
+                with mock.patch.object(core, "_save_bindings", side_effect=PermissionError("read-only")):
+                    with self.assertRaisesRegex(PermissionError, "read-only"):
+                        await self.deferred_bind(selected, preview)
+                self.assertEqual(files, {path.name: path.read_bytes() for path in folder.iterdir()})
+                self.assertEqual(before, self.runtime_ownership())
+                self.assertEqual(old, await self.plugin.get_binding(1234))
+
+    async def test_cancelled_deployment_finishes_rollback_before_releasing_the_lock(self):
+        current, candidate = await self.download(), await self.download("v2")
+        old = await self.prepare_and_bind(current)
+        runtime = self.plugin.runtime
+        before = self.runtime_ownership()
+        preview = await self.plugin.prepare_trainer_bridge(
+            1234, candidate["id"], candidate["folder"], True,
+        )
+        started, release = threading.Event(), threading.Event()
+        deploy = runtime._deploy_bridge_files
+
+        def blocked(*args):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return deploy(*args)
+
+        with mock.patch.object(runtime, "_deploy_bridge_files", side_effect=blocked):
+            task = asyncio.create_task(self.deferred_bind(candidate, preview))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertTrue(self.plugin._installation_operation_lock.locked())
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertFalse(Path(preview["launch_executable"]).exists())
+        self.assertEqual(before, self.runtime_ownership())
+        self.assertEqual(old, await self.plugin.get_binding(1234))
+
+    async def test_deferred_activation_rechecks_assets_and_retains_pending_recovery(self):
+        current, candidate = await self.download(), await self.download("v2")
+        old = await self.prepare_and_bind(current)
+        before = self.runtime_ownership()
+        preview = await self.plugin.prepare_trainer_bridge(
+            1234, candidate["id"], candidate["folder"], True,
+        )
+        with mock.patch.object(self.plugin.runtime, "_asset_error", return_value="missing"):
+            with self.assertRaisesRegex(TrainerDeckError, "已变化"):
+                await self.deferred_bind(candidate, preview)
+        self.assertEqual(before, self.runtime_ownership())
+        self.assertEqual(old, await self.plugin.get_binding(1234))
+        pending = await self.deferred_bind(candidate, preview)
+        self.assertTrue(Path(preview["launch_executable"]).is_file())
+        self.assertTrue(pending["pending_confirmation"])
+        self.assertEqual(old["original_launch_options"], pending["original_launch_options"])
+        self.assertIn(old["managed_launch_executable"], pending["candidate_launch_executables"])
+        self.assertEqual(pending, await self.plugin.get_binding(1234))
+        self.plugin.runtime.validate_prepared_binding(1234, candidate["id"], preview["launch_executable"])
+        await self.plugin.confirm_trainer_binding(1234, candidate["id"], pending["bound_at"])
+        await self.plugin.save_settings({"trainer_root": str(self.home / "new")})
+        await self.plugin._unload()
+        self.plugin = self.make_plugin()
+        await self.plugin._main()
+        self.plugin.runtime.validate_prepared_binding(1234, candidate["id"], preview["launch_executable"])
+        self.assertEqual(candidate["folder"], (await self.plugin.get_binding(1234))["folder"])
+
     async def test_diagnostic_export_reports_state_without_identifying_the_game(self):
         start = await self.plugin.trainer_diagnostics(0)
         self.assertEqual(start["path"], "")
