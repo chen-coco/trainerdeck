@@ -47,6 +47,7 @@ import type { GamePreferences } from "./game-preferences";
 import { searchFlingTrainersMany } from "./fling";
 import { localizedTrainerText, t } from "./i18n";
 import { LIBRARY_ROUTE, TrainerLibrary } from "./library";
+import { TrainerProfiles } from "./profiles";
 import { stepRuntimeValue } from "./runtime-controls";
 import { RuntimeOptionsPanel } from "./runtime-options";
 import { qamInputRecoveryController } from "./input-recovery";
@@ -797,6 +798,9 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
   const [searchStage, setSearchStage] = useState("");
   const [needsRestart, setNeedsRestart] = useState(false);
   const [runtime, setRuntime] = useState<TrainerRuntimeSnapshot | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const profileRecovery = useRef<ReturnType<typeof qamInputRecoveryController.beginOperation>>(null);
+  const profileApplied = useRef(false);
   const [runtimeRequest, setRuntimeRequest] = useState<string | null>(null);
   const runtimeOperation = useRef<symbol | null>(null);
   const lastAutomaticAdd = useRef("");
@@ -1229,6 +1233,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     setTarget(null);
     setBinding(null);
     setRuntime(null);
+    if (currentRunningAppId() !== selectedAppId) restartNeeded.delete(selectedAppId);
     setNeedsRestart(false);
     void readAppSummary(selectedAppId)
       .then((details) => {
@@ -2368,6 +2373,15 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         shortcut_exe: binding.shortcut_exe || "",
       });
       restartNeeded.delete(operationAppId);
+      if (settingsRef.current.auto_search_and_add) {
+        try {
+          const next = { ...readGamePreferences(operationAppId), auto_search_and_add: false };
+          storeGamePreferences(operationAppId, next);
+          if (selectedAppIdRef.current === operationAppId) setOverrides({ id: operationAppId, prefs: next });
+        } catch (error) {
+          notify(t("未保存此游戏的自动添加偏好", "Could not save automatic setup preferences"), errorText(error));
+        }
+      }
       if (selectedAppIdRef.current === operationAppId) {
         automaticAddManuallySuppressed.current = true;
         setBinding(null);
@@ -2378,8 +2392,8 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       notify(
         t("已解除绑定", "Trainer unbound"),
         t(
-          "已恢复目标启动项，修改器文件仍保留在下载目录中",
-          "The target launch options were restored. Trainer files remain in the download folder.",
+          "启动项已恢复，文件已保留。可在本游戏设置中重新开启自动添加。",
+          "Launch options restored. Files kept. Re-enable automatic setup in Game Preferences.",
         ),
       );
     } catch (error) {
@@ -2429,7 +2443,20 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     setLibraryBusy(active);
   }, []);
 
-  const disabled = busy !== null || libraryBusy;
+  const disabled = busy !== null || libraryBusy || profileBusy;
+  const profileOperation = (active: boolean) => {
+    setProfileBusy(active);
+    if (active) {
+      profileApplied.current = false;
+      profileRecovery.current = settingsRef.current.restore_input_on_qam_close
+        ? qamInputRecoveryController.beginOperation(selectedAppId)
+        : null;
+    } else {
+      const request = qamInputRecoveryController.finishOperation(profileRecovery.current, profileApplied.current);
+      profileRecovery.current = null;
+      if (request) requestInputRecoveryTransition(request);
+    }
+  };
   const runtimeUpgradeRequired = Boolean(
     runtime?.connected &&
       !REQUIRED_RUNTIME_CAPABILITIES.every((capability) =>
@@ -2625,6 +2652,12 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                     )}
               </ButtonItem>
             </PanelSectionRow>
+          )}
+          {runtime && runtime.app_id === selectedAppId && (
+            <TrainerProfiles runtime={runtime} binding={binding}
+              disabled={disabled || needsRestart || runtimeUpgradeRequired || runtimeRequest !== null}
+              onBusy={profileOperation} onSnapshot={acceptRuntimeSnapshot}
+              onApplied={() => { profileApplied.current = true; }} />
           )}
           {runtime && (
             <RuntimeOptionsPanel
@@ -2855,6 +2888,18 @@ function TrainerDeckLibraryPage() {
 
 export default definePlugin(() => {
   registerInputRecoveryUi();
+  // The quick-access panel can be unmounted for the entire game restart.
+  let lifetime: { unregister(): void } | undefined;
+  try {
+    const sessions = (globalThis as typeof globalThis & { SteamClient?: typeof SteamClient }).SteamClient?.GameSessions;
+    lifetime = sessions?.RegisterForAppLifetimeNotifications?.((event) => {
+      const id = Number(event.unAppID);
+      if (!event.bRunning) restartNeeded.delete(id);
+      if (event.bRunning) manualTargetId = 0;
+    });
+  } catch (error) {
+    console.warn("TrainerDeck app lifetime subscription unavailable", error);
+  }
   routerHook.addRoute(SETTINGS_ROUTE, TrainerDeckSettingsPage, { exact: true });
   routerHook.addRoute(RECOVERY_ROUTE, TrainerDeckRecoveryPage, { exact: true });
   routerHook.addRoute(LIBRARY_ROUTE, TrainerDeckLibraryPage, { exact: true });
@@ -2864,6 +2909,9 @@ export default definePlugin(() => {
     content: <Content />,
     icon: <FaBolt />,
     onDismount() {
+      lifetime?.unregister();
+      restartNeeded.clear();
+      manualTargetId = 0;
       unregisterInputRecoveryUi();
       routerHook.removeRoute(SETTINGS_ROUTE);
       routerHook.removeRoute(RECOVERY_ROUTE);

@@ -75,6 +75,8 @@ Bridge 会在运行时准备修改器的缓存副本，不覆盖下载的原始 
 
 0.9.1 支持游戏启动前从本机游戏库选择目标、单独设置自动添加和输入恢复。临时禁用只切换下次启动项，保留绑定和文件，不会终止本次游戏中的修改器。
 
+0.9.2 增加本机命名方案。只保存已开启的可逆开关及配套数值，按游戏与修改器文件哈希隔离。应用时先预览，逐项确认，遇到冲突中止。暂停只恢复原会话内已确认关闭且未被手动更改的项目。
+
 0.8.6 更新了 Bridge。已有绑定请在面板升级同步组件并重启游戏。可编辑下拉项支持手输数值或名称、切换已保存项、执行原生按钮。请先应用输入再保存。保存和传送分开执行。候选列表部分可读或暂不可用时，面板会说明原因。仅对原生允许编辑的控件开放输入。自绘控件和未识别的布局需在原生窗口操作。
 
 绑定先保留恢复记录，Steam 回读成功后才标记为已确认。中断时可用“重新核对启动项”做只读检查。如有冲突，请从故障恢复核对原始设置。
@@ -147,15 +149,15 @@ python scripts/package.py --verify
 release/TrainerDeck-<version>.zip
 ```
 
-当前版本对应 `release/TrainerDeck-0.9.1.zip`。
+当前版本对应 `release/TrainerDeck-0.9.2.zip`。
 
 ### 校验发布包
 
 从同一个 GitHub Release 下载 ZIP 和对应的 `.sha256` 文件，在下载目录执行以下命令。第二条命令需要已登录的 GitHub CLI。
 
 ```bash
-sha256sum --check TrainerDeck-0.9.1.zip.sha256
-gh attestation verify TrainerDeck-0.9.1.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.9.1
+sha256sum --check TrainerDeck-0.9.2.zip.sha256
+gh attestation verify TrainerDeck-0.9.2.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.9.2
 ```
 
 从 v0.8.5 起，推送与 `package.json` 版本一致的正式版本标签会触发 [GitHub Actions](.github/workflows/release.yml) 构建、测试和发布。工作流使用锁定的依赖，检查源码、前端输出、Launcher、内嵌组件和 Mono.Cecil，签发构建证明后发布 ZIP 和 SHA-256。构建证明可验证构建来源，无法保证程序运行安全。

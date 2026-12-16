@@ -120,6 +120,7 @@ const index = loadSource("src/index.tsx", {
   "./settings": settings,
   "./recovery": recovery,
   "./runtime-controls": {},
+  "./profiles": { TrainerProfiles: "TrainerProfiles" },
   "./game-preferences": { readGamePreferences: () => ({}) },
   "./game-picker": { GamePicker: "GamePicker", GameSettings: "GameSettings" },
   "./runtime-options": { RuntimeOptionsPanel: () => null },
@@ -136,7 +137,15 @@ const index = loadSource("src/index.tsx", {
   "./steam": { currentRunningAppId: () => 367520 },
 });
 
+let onLifetime;
+let lifetimeRemoved = false;
+global.SteamClient = { GameSessions: { RegisterForAppLifetimeNotifications(callback) {
+  onLifetime = callback;
+  return { unregister() { lifetimeRemoved = true; } };
+} } };
 const plugin = index.default();
+assert.equal(typeof onLifetime, "function", "game exits must be observed even without a mounted panel");
+onLifetime({ unAppID: 367520, bRunning: false });
 assert.equal(registeredRecovery, 1);
 assert.equal(library.LIBRARY_ROUTE, "/trainerdeck/library");
 assert.deepEqual([...routes.keys()].sort(), [
@@ -202,6 +211,8 @@ setImmediate(() => {
   cleanup();
   delete global.window;
   plugin.onDismount();
+assert.equal(lifetimeRemoved, true);
+delete global.SteamClient;
 assert.equal(unregisteredRecovery, 1);
 assert.equal(routes.size, 0);
 assert.ok(removedRoutes.includes("/trainerdeck/library"), "Unload must remove the library route");
