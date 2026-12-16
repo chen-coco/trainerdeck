@@ -47,6 +47,7 @@ import type { GamePreferences } from "./game-preferences";
 import { searchFlingTrainersMany } from "./fling";
 import { localizedTrainerText, t } from "./i18n";
 import { LIBRARY_ROUTE, TrainerLibrary } from "./library";
+import { Diagnostics } from "./diagnostics";
 import { FavoriteMigration } from "./favorite-migration";
 import { TrainerProfiles } from "./profiles";
 import { stepRuntimeValue } from "./runtime-controls";
@@ -2865,6 +2866,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       </PanelSection>
 
       <PanelSection title={t("故障恢复", "Recovery")}>
+        <Diagnostics key={selectedAppId} appId={selectedAppId} />
         <PanelSectionRow>
           <ButtonItem
             layout="below"

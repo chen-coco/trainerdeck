@@ -121,6 +121,7 @@ const index = loadSource("src/index.tsx", {
   "./settings": settings,
   "./recovery": recovery,
   "./runtime-controls": {},
+  "./diagnostics": { Diagnostics: "Diagnostics" },
   "./favorite-migration": { FavoriteMigration: "FavoriteMigration" },
   "./profiles": { TrainerProfiles: "TrainerProfiles" },
   "./game-preferences": { readGamePreferences: () => ({}) },

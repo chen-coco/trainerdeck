@@ -164,7 +164,7 @@ class Plugin:
                 pass
         return {
             "ok": self.core is not None,
-            "version": "0.9.3",
+            "version": "0.9.4",
             "python_version": sys.version.split()[0],
             "core_ready": self.core is not None,
             "core_error": self.core_start_error,
@@ -173,6 +173,38 @@ class Plugin:
             "settings_dir": str(self.settings_dir),
             "runtime_dir": str(self.runtime_dir),
         }
+
+    async def trainer_diagnostics(self, app_id: int = 0, export: bool = False):
+        from trainerdeck_diagnostics import collect_diagnostics, export_diagnostics
+
+        if type(app_id) is not int or not 0 <= app_id < 2 ** 32 or type(export) is not bool:
+            raise TrainerDeckError("诊断请求无效")
+        status = await self.backend_status()
+        snapshot = None
+        if app_id and self.runtime_started and self.runtime is not None:
+            snapshot = self.runtime.get_snapshot(app_id)
+
+        def inspect():
+            bindings = root = None
+            if self.core is not None:
+                try:
+                    bindings = self.core.list_binding_records()
+                except (TrainerDeckError, OSError, ValueError):
+                    pass  # Distinguish unreadable records from a zero count.
+                try:
+                    root = self.core._validated_trainer_root(self.core.get_settings()["trainer_root"])
+                except (TrainerDeckError, OSError, ValueError, TypeError):
+                    pass
+            report = collect_diagnostics(
+                status, self.settings_dir, self.runtime_dir, PLUGIN_ROOT / "bin" / "bridge",
+                snapshot, bindings, root,
+            )
+            return {
+                "report": report,
+                "path": export_diagnostics(self.settings_dir, report) if export else "",
+            }
+
+        return await asyncio.to_thread(inspect)
 
     async def get_settings(self):
         return await asyncio.to_thread(self._ensure_core().get_settings)

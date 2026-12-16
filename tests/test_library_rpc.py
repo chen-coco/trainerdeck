@@ -202,6 +202,25 @@ class LibraryRpcTests(unittest.IsolatedAsyncioTestCase):
             "revisions": runtime._revisions,
         })
 
+    async def test_diagnostic_export_reports_state_without_identifying_the_game(self):
+        start = await self.plugin.trainer_diagnostics(0)
+        self.assertEqual(start["path"], "")
+        self.assertEqual(start["report"]["status"], "idle")
+        self.assertTrue(start["report"]["runtime_ready"])
+        installed = await self.download()
+        await self.prepare_and_bind(installed)
+        result = await self.plugin.trainer_diagnostics(123456789, True)
+        report = result["report"]
+        self.assertEqual(report["bindings"], 1)
+        path = Path(result["path"])
+        self.assertEqual(path.parent, self.plugin.settings_dir / "diagnostics")
+        content = path.read_text(encoding="utf-8")
+        self.assertEqual(json.loads(content), report)
+        for secret in [str(self.root), "123456789", installed["id"], installed["title"], "session_id"]:
+            self.assertNotIn(secret, content)
+        with self.assertRaises(self.main.TrainerDeckError):
+            await self.plugin.trainer_diagnostics(0, "true")
+
     async def test_version_rpc_revalidates_and_installs_the_selected_older_file_only(self):
         current = await self.download()
         core = self.plugin._ensure_core()

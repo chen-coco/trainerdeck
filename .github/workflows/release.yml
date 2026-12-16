@@ -46,7 +46,7 @@ jobs:
         run: |
           pnpm run package
           python scripts/package.py --verify
-          git ls-files --error-unmatch main.py py_modules/trainerdeck_{core,runtime,versions}.py
+          git ls-files --error-unmatch main.py py_modules/trainerdeck_{core,runtime,versions,diagnostics}.py
           git diff --exit-code HEAD --
           cd release
           sha256sum --check TrainerDeck-*.zip.sha256

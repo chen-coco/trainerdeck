@@ -5,6 +5,28 @@ export interface TrainerDeckSettings {
   restore_input_on_qam_close: boolean;
 }
 
+export interface TrainerHealth {
+  plugin_version: string;
+  python_version: string;
+  bridge_version: string;
+  core_ready: boolean;
+  runtime_ready: boolean;
+  bridge_assets_ready: boolean;
+  settings_writable: boolean;
+  runtime_writable: boolean;
+  trainer_writable: boolean | null;
+  bindings: number | null;
+  pending_bindings: number | null;
+  status: TrainerRuntimeStatus | "idle" | "unknown";
+  connected: boolean;
+  selection_snapshot_v2: boolean;
+  options: number;
+  unknown_options: number;
+  choice_issues: number;
+  pending_commands: number;
+  game_available: boolean | null;
+}
+
 export interface BackendStatus {
   ok: boolean;
   version: string;

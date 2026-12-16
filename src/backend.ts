@@ -10,9 +10,14 @@ import type {
   TrainerEntry,
   TrainerRuntimeSnapshot,
   TrainerVersionList,
+  TrainerHealth,
 } from "./types";
 
 export const getBackendStatus = callable<[], BackendStatus>("backend_status");
+
+export const trainerDiagnostics = callable<
+  [appId: number, exportReport: boolean], { report: TrainerHealth; path: string }
+>("trainer_diagnostics");
 
 export const getSettings = callable<[], TrainerDeckSettings>("get_settings");
 

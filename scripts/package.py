@@ -130,6 +130,7 @@ ROOT_FILES = [
     Path("py_modules/trainerdeck_core.py"),
     Path("py_modules/trainerdeck_runtime.py"),
     Path("py_modules/trainerdeck_versions.py"),
+    Path("py_modules/trainerdeck_diagnostics.py"),
 ]
 
 

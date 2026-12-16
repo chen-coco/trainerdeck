@@ -73,6 +73,8 @@ Favorite options appear first. Filter by Chinese or English names and groups, sh
 
 0.9.3 checks official FLiNG attachments on demand in My Trainer Library. Downloads keep the existing files. Bind a new version to switch, or rebind an older one to roll back. Preview compatible favorites before adding them to the new version.
 
+0.9.4 adds local health checks and menu compatibility indicators under Recovery. Exported JSON files in the plugin settings diagnostics directory only contain versions, status and counts. Paths, launch arguments, input values and session identifiers are omitted.
+
 0.8.6 updates the Bridge. Upgrade synchronization for existing bindings and restart the game. Editable dropdowns support typing, choosing a saved item and invoking native buttons. Typing and selecting only edit the draft. Press Save, Teleport or Apply to execute the corresponding action. The panel reports incomplete lists and only enables typing for editable controls. Use the native window for unsupported layouts.
 
 A recovery record is kept until Steam confirms the launch options. After an interruption, use Recheck Launch Options for a read-only comparison or open Recovery if the options differ.
@@ -149,15 +151,15 @@ python scripts/package.py --verify
 release/TrainerDeck-<version>.zip
 ```
 
-The current version produces `release/TrainerDeck-0.9.3.zip`.
+The current version produces `release/TrainerDeck-0.9.4.zip`.
 
 ### Verify a release
 
 Download the ZIP and its `.sha256` file from the same GitHub Release. Run these commands in the download directory with an authenticated GitHub CLI.
 
 ```bash
-sha256sum --check TrainerDeck-0.9.3.zip.sha256
-gh attestation verify TrainerDeck-0.9.3.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.9.3
+sha256sum --check TrainerDeck-0.9.4.zip.sha256
+gh attestation verify TrainerDeck-0.9.4.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.9.4
 ```
 
 Starting with v0.8.5, pushing a stable version tag matching `package.json` triggers the [release workflow](.github/workflows/release.yml). It builds with locked dependencies, runs tests, compares the archive with the source and build outputs, and checks the embedded Bridge payloads and Mono.Cecil. It publishes the ZIP and SHA-256 after GitHub issues a build attestation. Provenance identifies the build source and workflow. It does not guarantee runtime safety.
