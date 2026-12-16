@@ -15,7 +15,7 @@ _STATUSES = {
     "idle", "unknown", "not_prepared", "unsupported", "waiting",
     "connected", "disconnected", "error",
 }
-_VERSION = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}")
+_VERSION = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}(?:-rc\.[0-9]{1,3})?")
 _BRIDGE_ASSETS = ("TrainerDeckBridgeLauncher.exe", "Mono.Cecil.dll")
 
 

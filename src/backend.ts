@@ -109,6 +109,11 @@ export const prepareTrainerBridge = callable<
   TrainerBridgePreparation
 >("prepare_trainer_bridge");
 
+export const getChangedTrainerRuntime = callable<
+  [appId: number, epoch: number, sessionId: string, revision: number],
+  TrainerRuntimeSnapshot | null
+>("get_changed_trainer_runtime");
+
 export const getTrainerRuntime = callable<
   [appId: number],
   TrainerRuntimeSnapshot

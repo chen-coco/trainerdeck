@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
-const source = fs.readFileSync("src/index.tsx", "utf8");
+const source = fs.readFileSync("src/index.tsx", "utf8") + fs.readFileSync("src/runtime-row.tsx", "utf8");
 const settingsSource = fs.readFileSync("src/settings.tsx", "utf8");
 const inputRecoverySource = fs.readFileSync(
   "src/input-recovery-route.tsx",
@@ -30,24 +30,13 @@ function assertOperationKeepsPanelOpen(name, body) {
 }
 
 assertOperationKeepsPanelOpen(
-  "toggle operation",
-  sectionBetween(
-    "const changeRuntimeOption = async",
-    "const changeRuntimeValue = async",
-  ),
+  "shared runtime operation",
+  sectionBetween("const runRuntimeCommand = async", "const removeBinding"),
 );
-assertOperationKeepsPanelOpen(
-  "value operation",
-  sectionBetween(
-    "const changeRuntimeValue = async",
-    "const invokeRuntimeAction = async",
-  ),
-);
-assertOperationKeepsPanelOpen(
-  "one-shot action",
-  sectionBetween("const invokeRuntimeAction = async", "const removeBinding"),
-);
-
+for (const kind of ["value", "toggle", "action"]) {
+  assert.ok(source.includes('runRuntimeCommand(option, { kind: "' + kind + '"'),
+    kind + " must use the shared operation with confirmation and error handling");
+}
 assert.doesNotMatch(
   source,
   /返回游戏并恢复输入|requestReturnToGame/,

@@ -164,7 +164,7 @@ class Plugin:
                 pass
         return {
             "ok": self.core is not None,
-            "version": "0.9.4",
+            "version": "1.0.0-rc.1",
             "python_version": sys.version.split()[0],
             "core_ready": self.core is not None,
             "core_error": self.core_start_error,
@@ -428,6 +428,11 @@ class Plugin:
             await runtime.invalidate_app(app_id)
             await runtime.emit_snapshot(app_id)
             return prepared
+
+    async def get_changed_trainer_runtime(
+        self, app_id: int, epoch: int, session_id: str, revision: int,
+    ):
+        return self._require_runtime().get_changed_snapshot(app_id, epoch, session_id, revision)
 
     async def get_trainer_runtime(self, app_id: int):
         return self._require_runtime().get_snapshot(app_id)

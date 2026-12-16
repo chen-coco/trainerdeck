@@ -90,6 +90,10 @@ class DiagnosticsTests(unittest.TestCase):
         })
         self.assertNotIn("secret", json.dumps(report))
 
+    def test_release_candidate_version_survives_redaction(self):
+        self.status.update(version="1.0.0-rc.1")
+        self.assertEqual(self.collect()["plugin_version"], "1.0.0-rc.1")
+
     def test_malformed_runtime_and_versions_are_never_echoed(self):
         self.status.update(version="0.9.4/secret-user", python_version="10.0.0.1", runtime_ready="yes")
         report = self.collect(snapshot={

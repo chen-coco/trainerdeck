@@ -820,6 +820,16 @@ class TrainerRuntimeManager:
         with self._revision_lock:
             return self._revisions.get(app_id, 0)
 
+    def get_changed_snapshot(
+        self, app_id: int, epoch: int, session_id: str, revision: int,
+    ) -> dict[str, Any] | None:
+        """Avoid copying and serializing the menu on idle reconciliation polls."""
+        current = self._sessions.get(app_id)
+        if (current and session_id and epoch == current["epoch"]
+                and session_id == current["session_id"] and revision == current["revision"]):
+            return None
+        return self.get_snapshot(app_id)
+
     def get_snapshot(self, app_id: int) -> dict[str, Any]:
         try:
             numeric_app_id = int(app_id)

@@ -124,6 +124,7 @@ ROOT_FILES = [
     Path("plugin.json"),
     Path("README.md"),
     Path("README_EN.md"),
+    Path("docs/STEAMOS_ACCEPTANCE.zh-CN.md"),
     Path("LICENSE"),
     Path("docs/ARCHITECTURE.md"),
     Path("docs/FLING_BIDIRECTIONAL_SYNC.md"),

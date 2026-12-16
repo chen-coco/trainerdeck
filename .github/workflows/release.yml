@@ -42,6 +42,8 @@ jobs:
           ./bridge/build.sh Release
       - name: Run tests
         run: pnpm test
+      - name: Test fast-forward and release branch guards in a temporary repository
+        run: python -m unittest discover -s tests -p 'release_branch_guards.py' -v
       - name: Compare archive with checkout and Release outputs
         run: |
           pnpm run package
@@ -105,3 +107,17 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256" \
             --verify-tag --title "TrainerDeck $GITHUB_REF_NAME" \
             --notes "Install \`$ZIP\` in Decky Loader. Verify its GitHub build provenance with \`gh attestation verify $ZIP --repo $GH_REPO\`." --generate-notes
+
+  finish-1-0:
+    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/tags/v1.0.0' && github.repository == 'chen-coco/trainerdeck'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Fast-forward main and delete only the matching release branch
+        run: bash scripts/finish-1.0.sh

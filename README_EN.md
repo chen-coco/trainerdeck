@@ -75,6 +75,8 @@ Favorite options appear first. Filter by Chinese or English names and groups, sh
 
 0.9.4 adds local health checks and menu compatibility indicators under Recovery. Exported JSON files in the plugin settings diagnostics directory only contain versions, status and counts. Paths, launch arguments, input values and session identifiers are omitted.
 
+1.0.0-rc.1 is a test candidate for SteamOS. Unchanged menus no longer require a full transfer or render. Command timeouts trigger a read-only state check without retrying the command. See the [device checklist in Chinese](docs/STEAMOS_ACCEPTANCE.zh-CN.md).
+
 0.8.6 updates the Bridge. Upgrade synchronization for existing bindings and restart the game. Editable dropdowns support typing, choosing a saved item and invoking native buttons. Typing and selecting only edit the draft. Press Save, Teleport or Apply to execute the corresponding action. The panel reports incomplete lists and only enables typing for editable controls. Use the native window for unsupported layouts.
 
 A recovery record is kept until Steam confirms the launch options. After an interruption, use Recheck Launch Options for a read-only comparison or open Recovery if the options differ.
@@ -151,15 +153,14 @@ python scripts/package.py --verify
 release/TrainerDeck-<version>.zip
 ```
 
-The current version produces `release/TrainerDeck-0.9.4.zip`.
+The current version produces `release/TrainerDeck-1.0.0-rc.1.zip`.
 
 ### Verify a release
 
-Download the ZIP and its `.sha256` file from the same GitHub Release. Run these commands in the download directory with an authenticated GitHub CLI.
+Use the ZIP and checksum from the same branch build. This candidate has no release tag.
 
 ```bash
-sha256sum --check TrainerDeck-0.9.4.zip.sha256
-gh attestation verify TrainerDeck-0.9.4.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.9.4
+sha256sum --check TrainerDeck-1.0.0-rc.1.zip.sha256
 ```
 
 Starting with v0.8.5, pushing a stable version tag matching `package.json` triggers the [release workflow](.github/workflows/release.yml). It builds with locked dependencies, runs tests, compares the archive with the source and build outputs, and checks the embedded Bridge payloads and Mono.Cecil. It publishes the ZIP and SHA-256 after GitHub issues a build attestation. Provenance identifies the build source and workflow. It does not guarantee runtime safety.
@@ -178,7 +179,9 @@ TrainerDeck/
 ├── main.py
 ├── py_modules/
 │   ├── trainerdeck_core.py
-│   └── trainerdeck_runtime.py
+│   ├── trainerdeck_runtime.py
+│   ├── trainerdeck_versions.py
+│   └── trainerdeck_diagnostics.py
 ├── bin/bridge/
 │   ├── TrainerDeckBridgeLauncher.exe
 │   └── Mono.Cecil.dll
@@ -197,6 +200,8 @@ TrainerDeck/
 | `main.py` | Decky Python entry point |
 | `py_modules/trainerdeck_core.py` | Search, download, installation, and binding logic |
 | `py_modules/trainerdeck_runtime.py` | Trainer runtime and Bridge session management |
+| `py_modules/trainerdeck_versions.py` | Version selection and source validation |
+| `py_modules/trainerdeck_diagnostics.py` | Local checks and redacted reports |
 | `bridge/` | .NET Bridge, Launcher, and build scripts |
 | `scripts/package.py` | Installation-package generation and content validation |
 | `tests/` | Python, Node.js, and Bridge regression tests |

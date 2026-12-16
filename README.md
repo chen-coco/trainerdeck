@@ -81,6 +81,8 @@ Bridge 会在运行时准备修改器的缓存副本，不覆盖下载的原始 
 
 0.9.4 在“故障恢复”中可检查后端、目录、绑定和当前菜单。兼容性标记描述本次同步状况。导出的 JSON 位于插件设置目录的 diagnostics 文件夹，只含版本、状态和汇总计数，不含路径、启动参数、输入内容或会话标识。
 
+1.0.0-rc.1 为实机验收候选包。菜单状态无变化时不再重复传输与绘制整份菜单。单项命令设有独立超时，超时后只重新读取，不会自动重发。见 [SteamOS 实机验收单](docs/STEAMOS_ACCEPTANCE.zh-CN.md)。
+
 0.8.6 更新了 Bridge。已有绑定请在面板升级同步组件并重启游戏。可编辑下拉项支持手输数值或名称、切换已保存项、执行原生按钮。输入或选择只改变草稿。按右侧“保存”“传送”或“应用”才执行对应操作。候选列表部分可读或暂不可用时，面板会说明原因。仅对原生允许编辑的控件开放输入。自绘控件和未识别的布局需在原生窗口操作。
 
 绑定先保留恢复记录，Steam 回读成功后才标记为已确认。中断时可用“重新核对启动项”做只读检查。如有冲突，请从故障恢复核对原始设置。
@@ -153,15 +155,14 @@ python scripts/package.py --verify
 release/TrainerDeck-<version>.zip
 ```
 
-当前版本对应 `release/TrainerDeck-0.9.4.zip`。
+当前版本对应 `release/TrainerDeck-1.0.0-rc.1.zip`。
 
 ### 校验发布包
 
-从同一个 GitHub Release 下载 ZIP 和对应的 `.sha256` 文件，在下载目录执行以下命令。第二条命令需要已登录的 GitHub CLI。
+候选包与校验文件来自同一次分支构建，不使用正式发布标签。请在下载目录执行以下命令。
 
 ```bash
-sha256sum --check TrainerDeck-0.9.4.zip.sha256
-gh attestation verify TrainerDeck-0.9.4.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.9.4
+sha256sum --check TrainerDeck-1.0.0-rc.1.zip.sha256
 ```
 
 从 v0.8.5 起，推送与 `package.json` 版本一致的正式版本标签会触发 [GitHub Actions](.github/workflows/release.yml) 构建、测试和发布。工作流使用锁定的依赖，检查源码、前端输出、Launcher、内嵌组件和 Mono.Cecil，签发构建证明后发布 ZIP 和 SHA-256。构建证明可验证构建来源，无法保证程序运行安全。
@@ -178,7 +179,9 @@ TrainerDeck/
 ├── main.py
 ├── py_modules/
 │   ├── trainerdeck_core.py
-│   └── trainerdeck_runtime.py
+│   ├── trainerdeck_runtime.py
+│   ├── trainerdeck_versions.py
+│   └── trainerdeck_diagnostics.py
 ├── bin/bridge/
 │   ├── TrainerDeckBridgeLauncher.exe
 │   └── Mono.Cecil.dll
@@ -197,6 +200,8 @@ TrainerDeck/
 | `main.py` | Decky Python 入口 |
 | `py_modules/trainerdeck_core.py` | 搜索、下载、安装和绑定逻辑 |
 | `py_modules/trainerdeck_runtime.py` | 修改器运行时与 Bridge 会话管理 |
+| `py_modules/trainerdeck_versions.py` | 版本选择和来源校验 |
+| `py_modules/trainerdeck_diagnostics.py` | 本机诊断与脱敏导出 |
 | `bridge/` | .NET Bridge、Launcher 和构建脚本 |
 | `scripts/package.py` | 安装包生成及内容校验 |
 | `tests/` | Python、Node.js 和 Bridge 回归测试 |

@@ -715,6 +715,26 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(wrong_kind_action)
         self.assertFalse(wrong_kind_action["action_controllable"])
 
+    async def test_unchanged_poll_skips_copy_and_invalidates_on_any_session_change(self):
+        session_id = "session-test-1234"
+        reader, writer = await self.connect_bridge(session_id=session_id)
+        await _read_frame(reader)
+        await self.publish_menu(writer, session_id, 1, False)
+        await self.wait_until(lambda: bool(self.manager.get_snapshot(1234)["options"]))
+        menu = self.manager.get_snapshot(1234)
+        epoch, rev = menu["epoch"], menu["revision"]
+        with patch.object(self.manager, "_public_snapshot", side_effect=AssertionError("copied")):
+            self.assertIsNone(self.manager.get_changed_snapshot(1234, epoch, session_id, rev))
+        for previous in [(epoch - 1, session_id, rev), (epoch, "other", rev), (epoch, session_id, rev - 1)]:
+            self.assertEqual(self.manager.get_changed_snapshot(1234, *previous), menu)
+        await self.publish_menu(writer, session_id, 2, True)
+        await self.wait_until(lambda: self.manager.get_snapshot(1234)["revision"] > rev)
+        self.assertTrue(self.manager.get_changed_snapshot(1234, epoch, session_id, rev)["options"][0]["active"])
+        await self.manager.invalidate_app(1234)
+        self.assertFalse(self.manager.get_changed_snapshot(1234, epoch, session_id, rev)["connected"])
+        writer.close()
+        await writer.wait_closed()
+
     async def test_menu_tooltip_and_core_ack_are_bidirectional(self):
         session_id = "session-test-1234"
         reader, writer = await self.connect_bridge(session_id=session_id)

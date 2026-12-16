@@ -5,8 +5,8 @@ const ts = require("typescript");
 
 // Execute the actual row's JSX and event handlers with lightweight host
 // primitives. Steam's React/Decky runtime is supplied by the device at runtime.
-const source = fs.readFileSync("src/index.tsx", "utf8");
-const rowSource = source.slice(source.indexOf("function RuntimeOptionRow("), source.indexOf("interface InstallAndBindOptions"));
+const source = fs.readFileSync("src/runtime-row.tsx", "utf8");
+const rowSource = source.slice(source.indexOf("function RuntimeOptionRow("));
 assert.ok(rowSource.length > 1000);
 const compiled = ts.transpileModule(rowSource + "\nexports.Row = RuntimeOptionRow;", {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },

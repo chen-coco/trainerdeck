@@ -87,7 +87,8 @@ internal static class BridgeSelectionHarness
             Application app = new Application();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             CheckChoiceSnapshots(bridge, readerType);
-            Assembly ui = args.Length > 1 ? Assembly.LoadFrom(Path.GetFullPath(args[1])) : null;
+            Assembly ui = args.Length > 1 && args[1] != "--fixture"
+                ? Assembly.LoadFrom(Path.GetFullPath(args[1])) : null;
             if (ui != null) LoadThemes(app, ui);
             SelectionWindow window = new SelectionWindow();
             object save = Create(ui, true, "save_location");
