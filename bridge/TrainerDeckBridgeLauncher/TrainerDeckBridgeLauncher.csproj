@@ -4,6 +4,8 @@
     <RootNamespace>TrainerDeckBridgeLauncher</RootNamespace>
     <OutputType>WinExe</OutputType>
     <Platforms>AnyCPU</Platforms>
+    <!-- Keep the SDK from inferring win7-x86 during restore on Windows only. -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
     <TargetFramework>net462</TargetFramework>
     <Version>0.7.2</Version>
   </PropertyGroup>
