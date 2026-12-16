@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 
-PLUGIN_VERSION = "0.9.0"
+PLUGIN_VERSION = "0.9.1"
 SCHEMA_VERSION = 3
 SETTINGS_FILENAME = "settings.json"
 BINDINGS_FILENAME = "bindings.json"
@@ -1460,7 +1460,7 @@ class TrainerDeckCore:
                 identity = record.get("installation_id") or record.get("id")
                 if not isinstance(identity, str) or not identity.strip() or "\0" in identity:
                     raise ValueError("invalid installation ID")
-                for field in ("active", "launch_options_restored", "pending_confirmation"):
+                for field in ("active", "launch_options_restored", "pending_confirmation", "suspended"):
                     if field in record and type(record[field]) is not bool:
                         raise ValueError(field)
                 for field in (
@@ -1954,6 +1954,7 @@ class TrainerDeckCore:
             "bound_at": str(value.get("bound_at") or ""),
             "active": value.get("active", True),
             "pending_confirmation": value.get("pending_confirmation", False),
+            "suspended": value.get("suspended", False),
             "launch_options_restored": value.get("launch_options_restored", False),
             "unbound_at": str(value.get("unbound_at") or ""),
         }
@@ -2045,6 +2046,29 @@ class TrainerDeckCore:
             value = {**value, "pending_confirmation": False}
             self._save_bindings(bindings, {**bindings, key: value})
         return {**installation, **self._binding_record(app_id, value, installation)}
+
+    @_serialized_state
+    def set_binding_suspended(
+        self, app_id: int, expected_installation_id: str, expected_bound_at: str, suspended: bool,
+    ) -> dict[str, Any]:
+        """Record a verified launch change, keeping the original recovery baseline."""
+        if type(app_id) is not int or not 0 < app_id < 2 ** 32 or type(suspended) is not bool:
+            raise TrainerDeckError("游戏或禁用状态无效")
+        key = str(app_id)
+        bindings = self._strict_bindings()
+        value = bindings.get(key)
+        if (not value or not value.get("active", True) or value.get("pending_confirmation")
+                or not expected_bound_at or self._binding_snapshot(key, value) != {
+                    "app_id": app_id, "installation_id": expected_installation_id,
+                    "bound_at": expected_bound_at,
+                } or not isinstance(value.get("original_launch_options"), str)
+                or not value.get("applied_launch_options")):
+            raise TrainerDeckError("绑定未确认或已变化，请重新核对启动项")
+        installed = self.get_installation(expected_installation_id, value.get("installation_folder") or "")
+        if value.get("suspended", False) != suspended:
+            value = {**value, "suspended": suspended, "bound_at": datetime.now(timezone.utc).isoformat()}
+            self._save_bindings(bindings, {**bindings, key: value})
+        return {**installed, **self._binding_record(app_id, value, installed)}
 
     @_serialized_state
     def unbind_trainer(

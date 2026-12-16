@@ -586,6 +586,24 @@ class LibraryCoreTests(unittest.TestCase):
         with self.assertRaisesRegex(TrainerDeckError, "已变化"):
             restarted.confirm_trainer_binding(*identity)
 
+    def test_suspend_resume_retains_identity_and_guards_old_confirmations(self):
+        installed = self.install()
+        pending = self.core.bind_trainer(12, installed["id"], original_launch_options="",
+                                         applied_launch_options="managed", pending_confirmation=True)
+        identity = (12, installed["id"], pending["bound_at"])
+        with self.assertRaises(TrainerDeckError):
+            self.core.set_binding_suspended(*identity, True)
+        self.core.confirm_trainer_binding(*identity)
+        paused = self.core.set_binding_suspended(*identity, True)
+        self.assertTrue(self.core.get_binding(12)["suspended"])
+        self.assertTrue(paused["active"])
+        self.assertEqual(paused["original_launch_options"], "")
+        with self.assertRaises(TrainerDeckError):
+            self.core.set_binding_suspended(*identity, False)
+        resumed = self.core.set_binding_suspended(12, installed["id"], paused["bound_at"], False)
+        self.assertFalse(resumed["suspended"])
+        self.assertEqual(resumed["applied_launch_options"], "managed")
+
     def test_pending_confirmation_needs_baseline_and_expected_target(self):
         installed = self.install()
         for original, applied, pending in ((None, "target", True), ("", "", True), ("", "target", "false")):

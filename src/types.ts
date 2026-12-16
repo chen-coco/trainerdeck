@@ -78,6 +78,7 @@ export interface InstalledTrainer extends TrainerEntry {
   shortcut_exe?: string;
   bound_at?: string;
   pending_confirmation?: boolean;
+  suspended?: boolean;
 }
 
 export interface TrainerBindingRecord {
@@ -95,6 +96,7 @@ export interface TrainerBindingRecord {
   applied_launch_options: string;
   bound_at: string;
   pending_confirmation?: boolean;
+  suspended?: boolean;
   active: boolean;
   launch_options_restored: boolean;
   unbound_at: string;

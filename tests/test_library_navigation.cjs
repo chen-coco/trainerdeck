@@ -120,6 +120,8 @@ const index = loadSource("src/index.tsx", {
   "./settings": settings,
   "./recovery": recovery,
   "./runtime-controls": {},
+  "./game-preferences": { readGamePreferences: () => ({}) },
+  "./game-picker": { GamePicker: "GamePicker", GameSettings: "GameSettings" },
   "./runtime-options": { RuntimeOptionsPanel: () => null },
   "./automatic-add": {
     decideAutomaticAdd: () => { automaticDecisions++; return { action: "wait" }; },

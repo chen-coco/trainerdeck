@@ -327,6 +327,7 @@ export function TrainerLibrary(props: TrainerLibraryProps) {
                   <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{installation.title || installation.game_name}</div>
                   <div style={{ fontSize: "12px", lineHeight: 1.5, opacity: 0.78 }}>
                     {installation.provider} · {installation.version || t("版本未知", "Unknown version")}
+                    {protectedBindings.some((item) => item.suspended) && <div>{t("已暂时禁用", "Temporarily disabled")}</div>}
                     {protectedBindings.some((item) => item.pending_confirmation) &&
                       <div>{t("启动项尚未确认，请回到游戏面板核对", "Launch options are unconfirmed. Check the game panel.")}</div>}
                     <div>{protectedBindings.length > 0 ? t(`启动项关联：${boundNames}`, `Launch option references: ${boundNames}`) : t("尚未绑定游戏", "Not bound to a game")}</div>
@@ -336,7 +337,7 @@ export function TrainerLibrary(props: TrainerLibraryProps) {
                     disabled={unavailable || bindingState !== "available"}
                     description={bindingState === "bound-elsewhere"
                       ? t("请先在“游戏启动项恢复”中解除原绑定。", "Remove the previous binding in Launch Option Recovery first.")
-                      : bindingState === "no-target" ? t("先启动要绑定的游戏，再打开修改器库。", "Start the game you want to bind, then open the library.")
+                      : bindingState === "no-target" ? t("请在上方选择游戏，或先启动游戏。", "Choose a game above or launch it first.")
                       : bindingState === "available" ? t(`将绑定到 ${target?.name}；请确认修改器版本与游戏匹配。`, `Bind to ${target?.name}; check that the trainer version matches your game.`)
                       : t("此本地修改器已被当前游戏启动项引用。", "The current game's launch options already refer to this trainer.")}
                     onClick={() => void bind(installation)}

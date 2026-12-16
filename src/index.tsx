@@ -30,6 +30,7 @@ import { decideAutomaticAdd } from "./automatic-add";
 import {
   bindTrainer,
   confirmTrainerBinding,
+  setBindingSuspended,
   downloadTrainer,
   getBinding,
   getBackendStatus,
@@ -40,6 +41,9 @@ import {
   setTrainerOption,
   setTrainerOptionValue,
 } from "./backend";
+import { GamePicker, GameSettings } from "./game-picker";
+import { launchChange, readGamePreferences, storeGamePreferences } from "./game-preferences";
+import type { GamePreferences } from "./game-preferences";
 import { searchFlingTrainersMany } from "./fling";
 import { localizedTrainerText, t } from "./i18n";
 import { LIBRARY_ROUTE, TrainerLibrary } from "./library";
@@ -748,10 +752,11 @@ function markAutomaticDownloadHandled(key: string): void {
 
 // A full-page library transaction may outlive the quick-access panel.
 const restartNeeded = new Map<number, string>();
+let manualTargetId = 0;
 
 function Content({ libraryPage = false }: { libraryPage?: boolean }) {
   const initialRunningAppId = useRef(currentRunningAppId()).current;
-  const [settings, setSettings] =
+  const [globalSettings, setSettings] =
     useState<TrainerDeckSettings>(DEFAULT_SETTINGS);
   const [settingsStatus, setSettingsStatus] = useState<
     "loading" | "ready" | "error"
@@ -759,7 +764,21 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
   const [backendStatus, setBackendStatus] = useState<BackendStatus | null>(null);
   const [backendMessage, setBackendMessage] = useState("");
   const [backendChecking, setBackendChecking] = useState(true);
-  const [selectedAppId, setSelectedAppId] = useState(initialRunningAppId);
+  const [selectedAppId, setSelectedAppId] = useState(initialRunningAppId || manualTargetId);
+  const [overrides, setOverrides] = useState(() => ({
+    id: selectedAppId, prefs: readGamePreferences(selectedAppId),
+  }));
+  const prefs = overrides.id === selectedAppId ? overrides.prefs : readGamePreferences(selectedAppId);
+  const settings = { ...globalSettings, ...prefs };
+  const saveGameSettings = (changes: GamePreferences) => {
+    const next = Object.keys(changes).length ? { ...prefs, ...changes } : {};
+    try {
+      storeGamePreferences(selectedAppId, next);
+      setOverrides({ id: selectedAppId, prefs: next });
+    } catch (error) {
+      notify(t("本游戏设置保存失败", "Failed to save game settings"), errorText(error));
+    }
+  };
   const [runningAppId, setRunningAppId] = useState(initialRunningAppId);
   const [target, setTarget] = useState<SteamTarget | null>(null);
   const [binding, setBinding] = useState<InstalledTrainer | null>(null);
@@ -1100,12 +1119,14 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     const initial = currentRunningAppId();
     let observedAppId = initial;
     if (initial > 0) {
+      manualTargetId = 0;
       setRunningAppId(initial);
       setSelectedAppId(initial);
     }
     const applyRunningApp = (appId: number) => {
       const previousAppId = observedAppId;
       if (previousAppId !== appId) restartNeeded.delete(previousAppId);
+      if (appId > 0) manualTargetId = 0;
       observedAppId = appId;
       setRunningAppId(appId);
       setSelectedAppId((selected) =>
@@ -1186,6 +1207,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     setBusy((current) => (current === "search" ? null : current));
     setSearchStage("");
     setShowSearch(false);
+    setOverrides({ id: selectedAppId, prefs: readGamePreferences(selectedAppId) });
     setQuery("");
     setAutomaticQuery("");
     setAutomaticQueryReady(false);
@@ -1347,7 +1369,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     let alive = true;
     let pollTimer: number | undefined;
     const appId = selectedAppId;
-    if (libraryPage || appId <= 0 || !binding || binding.pending_confirmation || binding.app_id !== appId) {
+    if (libraryPage || appId <= 0 || !binding || binding.suspended || binding.pending_confirmation || binding.app_id !== appId) {
       setRuntime(null);
       return () => {
         alive = false;
@@ -1508,7 +1530,8 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           "Reading automatic setup settings timed out",
         ),
       );
-      return shouldContinue() && persisted.auto_search_and_add === true;
+      const override = readGamePreferences(operationAppId).auto_search_and_add;
+      return shouldContinue() && (override ?? (persisted.auto_search_and_add === true));
     };
 
     try {
@@ -2004,6 +2027,41 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     }
   };
 
+  const changeSuspension = async () => {
+    if (!binding || !target || binding.app_id !== target.appId || selectedAppId !== target.appId) return;
+    const appId = target.appId;
+    const token = `suspend:${appId}:${Date.now()}`;
+    if (!acquireSharedInstallLock(token)) return;
+    const suspend = !binding.suspended;
+    setBusy("suspension");
+    try {
+      const current = await getBinding(appId);
+      if (!current || current.bound_at !== binding.bound_at || current.id !== binding.id) {
+        throw new Error(t("绑定已变化，请重新打开面板", "Binding changed. Reopen this panel."));
+      }
+      const details = await readAppDetails(appId);
+      const next = launchChange(current, details, suspend);
+      if (selectedAppIdRef.current !== appId) return;
+      if (next !== details.launchOptions) await writeLaunchOptionsSafely(details, next);
+      const updated = await setBindingSuspended(appId, current.id, current.bound_at ?? "", suspend);
+      restartNeeded.delete(appId);
+      if (!suspend && target.running && updated.bound_at) restartNeeded.set(appId, updated.bound_at);
+      if (appId === selectedAppIdRef.current) {
+        setNeedsRestart(!suspend && target.running);
+        setBinding(updated);
+        setRuntime(null);
+        setLibraryRefreshKey((n) => n + 1);
+      }
+      notify(suspend ? t("已暂时禁用", "Temporarily disabled") : t("已恢复随游戏启动", "Enabled on launch"),
+        t("下次启动游戏时生效，当前进程不受影响。", "Takes effect next launch. Current processes are unchanged."));
+    } catch (error) {
+      notify(t("未能确认启动状态，请重新核对", "Check launch state and retry"), errorText(error));
+    } finally {
+      setBusy(null);
+      releaseSharedInstallLock(token);
+    }
+  };
+
   const recheckBinding = async () => {
     if (!binding?.pending_confirmation || !target || binding.app_id !== target.appId) return;
     const appId = target.appId;
@@ -2383,12 +2441,18 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       (runtime.capabilities ?? []).includes("trainer_window_visible_v1"),
   );
 
+  const picker = runningAppId <= 0 && (
+    <GamePicker current={selectedAppId} disabled={disabled}
+      onSelect={(id) => { manualTargetId = id; setSelectedAppId(id); }} />
+  );
+
   if (libraryPage) {
     return (
       <Focusable style={{
         boxSizing: "border-box", display: "flex", flexDirection: "column",
         minHeight: "100%", overflowY: "auto", paddingTop: "48px", paddingBottom: "24px",
       }}>
+        {picker}
         <TrainerLibrary
           alwaysExpanded
           target={target}
@@ -2411,6 +2475,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
 
   return (
     <Focusable style={{ display: "flex", flexDirection: "column" }}>
+      {picker}
       <PanelSection title={t("当前目标", "Current Target")}>
         <PanelSectionRow>
           <div>
@@ -2425,7 +2490,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                     `${target.name} · Steam 游戏`,
                     `${target.name} · Steam game`,
                   )
-                : runningAppId > 0
+                : selectedAppId > 0
                   ? t("正在读取当前游戏信息", "Reading current game information")
                   : t("当前没有游戏在运行", "No game is currently running")}
             </div>
@@ -2440,7 +2505,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                     "已识别当前运行的 Steam 游戏；可以直接搜索和绑定修改器。",
                     "The running Steam game was detected. You can search for and bind a trainer directly.",
                   )
-                : t(
+                : target ? t("已选择此游戏。绑定后将在下次启动时生效。", "Selected. Binding takes effect on next launch.") : t(
                   "启动游戏后会自动识别；也可以在下方输入中文或英文游戏名搜索。",
                   "Start a game to detect it automatically, or enter a Chinese or English game name below.",
                 )}
@@ -2480,7 +2545,9 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
             <div>
               <div style={{ fontWeight: 600 }}>{binding.title}</div>
               <SmallNote>
-                {binding.pending_confirmation
+                {binding.suspended
+                  ? t("已暂时禁用。下次启动游戏时不会加载修改器。", "Disabled. The trainer will not load on the next launch.")
+                  : binding.pending_confirmation
                   ? t("Steam 启动项尚未确认。请重新核对，或到故障恢复检查原设置。",
                       "Steam launch options are unconfirmed. Check them again or open Recovery.")
                   : needsRestart
@@ -2538,7 +2605,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                 {t("重新核对启动项", "Recheck Launch Options")}
               </ButtonItem>
             </PanelSectionRow>
-          ) : (!runtime?.connected || runtimeUpgradeRequired) && (
+          ) : !binding.suspended && (!runtime?.connected || runtimeUpgradeRequired) && (
             <PanelSectionRow>
               <ButtonItem
                 layout="below"
@@ -2580,6 +2647,13 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
               )}
             />
           )}
+          {!binding.pending_confirmation && <PanelSectionRow>
+            <ButtonItem layout="below" disabled={disabled || runtimeRequest !== null}
+              description={t("下次启动生效，保留绑定和文件", "Applies next launch. Keeps binding and files.")}
+              onClick={() => void changeSuspension()}>
+              {binding.suspended ? t("恢复随游戏启动", "Enable on Launch") : t("临时禁用此修改器", "Temporarily Disable")}
+            </ButtonItem>
+          </PanelSectionRow>}
           <PanelSectionRow>
             <ButtonItem
               layout="below"
@@ -2736,6 +2810,8 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       </PanelSection>
       )}
 
+      {target && target.appId === selectedAppId && <GameSettings key={selectedAppId}
+        disabled={disabled || settingsStatus !== "ready"} settings={settings} onChange={saveGameSettings} />}
       <PanelSection title={t("安全提示", "Safety Notice")}>
         <PanelSectionRow>
           <SmallNote>

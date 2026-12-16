@@ -164,7 +164,7 @@ class Plugin:
                 pass
         return {
             "ok": self.core is not None,
-            "version": "0.9.0",
+            "version": "0.9.1",
             "python_version": sys.version.split()[0],
             "core_ready": self.core is not None,
             "core_error": self.core_start_error,
@@ -326,6 +326,15 @@ class Plugin:
             return await asyncio.to_thread(
                 self._ensure_core().confirm_trainer_binding,
                 app_id, expected_installation_id, expected_bound_at,
+            )
+
+    async def set_binding_suspended(
+        self, app_id: int, expected_installation_id: str, expected_bound_at: str, suspended: bool,
+    ):
+        async with self._installation_operation_lock:
+            return await asyncio.to_thread(
+                self._ensure_core().set_binding_suspended,
+                app_id, expected_installation_id, expected_bound_at, suspended,
             )
 
     async def unbind_trainer(

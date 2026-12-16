@@ -31,6 +31,10 @@ export const librarySnapshot = callable<[], {
   bindings: TrainerBindingRecord[];
 }>("library_snapshot");
 
+export const setBindingSuspended = callable<
+  [appId: number, installationId: string, boundAt: string, suspended: boolean], InstalledTrainer
+>("set_binding_suspended");
+
 export const confirmTrainerBinding = callable<
   [appId: number, installationId: string, boundAt: string], InstalledTrainer
 >("confirm_trainer_binding");
