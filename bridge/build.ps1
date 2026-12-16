@@ -17,11 +17,11 @@ $dotnetCommand = if (Test-Path -LiteralPath $localDotnet) {
 $env:DOTNET_CLI_HOME = Join-Path $repositoryRoot ".tools\dotnet-home"
 $env:NUGET_PACKAGES = Join-Path $repositoryRoot ".tools\nuget-packages"
 
-& $dotnetCommand restore $solution
+& $dotnetCommand restore $solution --locked-mode -m:1
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet restore failed with exit code $LASTEXITCODE"
 }
-& $dotnetCommand build $solution --configuration $Configuration --no-restore
+& $dotnetCommand build $solution --configuration $Configuration --no-restore -m:1
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet build failed with exit code $LASTEXITCODE"
 }

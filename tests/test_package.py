@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -63,7 +65,7 @@ class DeckyPackageTests(unittest.TestCase):
         english_readme = (package.ROOT / "README_EN.md").read_text(
             encoding="utf-8"
         )
-        core_source = (package.ROOT / "trainerdeck_core.py").read_text(
+        core_source = (package.ROOT / "py_modules/trainerdeck_core.py").read_text(
             encoding="utf-8"
         )
 
@@ -139,6 +141,52 @@ class DeckyPackageTests(unittest.TestCase):
                     for _, destination in package._archive_entries()
                 }
                 self.assertEqual(set(names), expected)
+
+    def test_package_repeats_and_imports_without_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "TrainerDeck-test.zip"
+            with mock.patch.object(package, "OUTPUT", output):
+                package.main()
+                first = output.read_bytes()
+                package.main()
+                self.assertEqual(first, output.read_bytes())
+                package.verify_release(output)
+            with zipfile.ZipFile(output) as archive:
+                archive.extractall(temporary)
+            subprocess.run(
+                [sys.executable, "-I", "-c", """
+import runpy, sys, types
+from pathlib import Path
+sys.modules['decky'] = types.ModuleType('decky')
+runpy.run_path('main.py')
+import trainerdeck_core, trainerdeck_runtime
+for module in (trainerdeck_core, trainerdeck_runtime):
+    assert Path(module.__file__).resolve().parent == Path('py_modules').resolve()
+"""],
+                cwd=Path(temporary) / package.PREFIX,
+                check=True,
+            )
+            output.with_suffix(".zip.sha256").write_bytes(b"wrong")
+            with self.assertRaisesRegex(SystemExit, "Checksum mismatch"):
+                package.verify_release(output)
+
+    def test_reject_modified_content_with_new_checksum(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "TrainerDeck-test.zip"
+            with zipfile.ZipFile(output, "w") as archive:
+                for source, destination in package._archive_entries():
+                    data = package._release_bytes(source)
+                    if source == Path("py_modules/trainerdeck_core.py"):
+                        data += b"# changed"
+                    archive.writestr((package.PREFIX / destination).as_posix(), data)
+            output.with_suffix(".zip.sha256").write_bytes(package._checksum(output).encode())
+            with self.assertRaisesRegex(SystemExit, "content mismatch.*trainerdeck_core"):
+                package.verify_release(output)
+
+    def test_reject_unexpected_cecil_digest(self):
+        with mock.patch.object(package, "CECIL_SHA256", "0" * 64):
+            with self.assertRaisesRegex(SystemExit, "Unexpected Mono.Cecil"):
+                package._release_bytes(package.BRIDGE_DIRECTORY / "Mono.Cecil.dll")
 
     def test_clr_payloads_are_build_inputs_not_release_files(self):
         self.assertEqual(

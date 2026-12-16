@@ -3,12 +3,16 @@ import json
 import os
 import shutil
 import struct
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+
+# Match the Decky backend module path configured by main.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 
 from trainerdeck_runtime import (
     BRIDGE_ASSET_FILENAMES,

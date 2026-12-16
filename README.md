@@ -107,31 +107,32 @@ Bridge 会在运行时准备修改器的缓存副本，不覆盖下载的原始 
 
 ### 环境要求
 
-- Node.js 16.14 或更高版本
-- pnpm 9
-- Python 3.10 或更高版本
-- .NET SDK
+- Node.js 24.22.1 和 pnpm 11.25.0
+- Python 3.12.14
+- .NET SDK 8.0.423
 
 ### Windows PowerShell
 
 ```powershell
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
 pnpm run check
 pnpm run build
 ./bridge/build.ps1 -Configuration Release
 pnpm test
 pnpm run package
+python scripts/package.py --verify
 ```
 
 ### Linux 或 macOS
 
 ```bash
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
 pnpm run check
 pnpm run build
 ./bridge/build.sh Release
 pnpm test
 pnpm run package
+python scripts/package.py --verify
 ```
 
 `pnpm run package` 只负责收集和校验已有构建产物，不会自动重新编译前端或 Bridge。生成的安装包位于：
@@ -140,7 +141,18 @@ pnpm run package
 release/TrainerDeck-<version>.zip
 ```
 
-当前版本对应 `release/TrainerDeck-0.8.4.zip`。
+当前版本对应 `release/TrainerDeck-0.8.5.zip`。
+
+### 校验发布包
+
+从同一个 GitHub Release 下载 ZIP 和对应的 `.sha256` 文件，在下载目录执行以下命令。第二条命令需要已登录的 GitHub CLI。
+
+```bash
+sha256sum --check TrainerDeck-0.8.5.zip.sha256
+gh attestation verify TrainerDeck-0.8.5.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.8.5
+```
+
+从 v0.8.5 起，推送与 `package.json` 版本一致的正式版本标签会触发 [GitHub Actions](.github/workflows/release.yml) 构建、测试和发布。工作流使用锁定的依赖，检查源码、前端输出、Launcher、内嵌组件和 Mono.Cecil，签发构建证明后发布 ZIP 和 SHA-256。构建证明可验证构建来源，无法保证程序运行安全。
 
 `TrainerDeckBridgeLauncher.exe` 内嵌 CLR2 与 CLR4 两份 Bridge payload。运行时会按
 修改器托管 UI 的元数据代际选择完全匹配的一份，并只在专用缓存目录写出规范名
@@ -171,8 +183,8 @@ TrainerDeck/
 | --- | --- |
 | `src/` | Decky React/TypeScript 前端 |
 | `main.py` | Decky Python 入口 |
-| `trainerdeck_core.py` | 搜索、下载、安装和绑定逻辑 |
-| `trainerdeck_runtime.py` | 修改器运行时与 Bridge 会话管理 |
+| `py_modules/trainerdeck_core.py` | 搜索、下载、安装和绑定逻辑 |
+| `py_modules/trainerdeck_runtime.py` | 修改器运行时与 Bridge 会话管理 |
 | `bridge/` | .NET Bridge、Launcher 和构建脚本 |
 | `scripts/package.py` | 安装包生成及内容校验 |
 | `tests/` | Python、Node.js 和 Bridge 回归测试 |

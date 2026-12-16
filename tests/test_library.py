@@ -3,12 +3,16 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
+
+# Match the Decky backend module path configured by main.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 
 from trainerdeck_core import METADATA_FILENAME, TrainerDeckCore, TrainerDeckError
 from trainerdeck_runtime import BRIDGE_ASSET_FILENAMES, TrainerRuntimeError, TrainerRuntimeManager

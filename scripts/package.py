@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import struct
 import zipfile
@@ -15,6 +17,8 @@ OUTPUT = ROOT / "release" / f"TrainerDeck-{VERSION}.zip"
 PREFIX = Path("TrainerDeck")
 BRIDGE_DIRECTORY = Path("bin/bridge")
 BRIDGE_HOST_FILE = "TrainerDeckBridgeLauncher.exe"
+# Mono.Cecil 0.11.6, lib/net40/Mono.Cecil.dll. Update with packages.lock.json.
+CECIL_SHA256 = "c41bdb9ffd3c5f6e17d2382c1012d73703e035e3f1100245fdd4e08c8dc6eb5b"
 BRIDGE_FILES = (
     BRIDGE_HOST_FILE,
     "Mono.Cecil.dll",
@@ -123,10 +127,8 @@ ROOT_FILES = [
     Path("LICENSE"),
     Path("docs/ARCHITECTURE.md"),
     Path("docs/FLING_BIDIRECTIONAL_SYNC.md"),
-]
-PYTHON_MODULES = [
-    Path("trainerdeck_core.py"),
-    Path("trainerdeck_runtime.py"),
+    Path("py_modules/trainerdeck_core.py"),
+    Path("py_modules/trainerdeck_runtime.py"),
 ]
 
 
@@ -138,10 +140,6 @@ def _archive_entries() -> list[tuple[Path, Path]]:
             BRIDGE_DIRECTORY / filename,
         )
         for filename in BRIDGE_FILES
-    )
-    entries.extend(
-        (relative, Path("py_modules") / relative.name)
-        for relative in PYTHON_MODULES
     )
     return entries
 
@@ -582,6 +580,26 @@ def _validate_embedded_bridge_payloads(
         )
 
 
+def _release_bytes(source: Path) -> bytes:
+    """Canonical text files and unmodified Release binaries."""
+    data = (ROOT / source).read_bytes()
+    if source.name == "Mono.Cecil.dll":
+        if hashlib.sha256(data).hexdigest() != CECIL_SHA256:
+            raise SystemExit("Unexpected Mono.Cecil.dll digest")
+        return data
+    if source.name == BRIDGE_HOST_FILE:
+        built = ROOT / "bridge/TrainerDeckBridgeLauncher/bin/Release/net462" / source.name
+        if not built.is_file() or data != built.read_bytes():
+            raise SystemExit("Launcher differs from the Release build")
+        return data
+    if source.parent == BRIDGE_DIRECTORY:
+        if data != (ROOT / "bridge" / source.name).read_bytes():
+            raise SystemExit(f"Stale bridge metadata: {source.name}")
+    if not data:
+        raise SystemExit(f"Empty package input: {source}")
+    return data.replace(b"\r\n", b"\n")
+
+
 def validate_archive(archive_path: Path) -> None:
     """Require an exact, current-release-only Decky archive."""
     with zipfile.ZipFile(archive_path) as archive:
@@ -598,6 +616,8 @@ def validate_archive(archive_path: Path) -> None:
     actual = set(names)
     missing = sorted(expected.difference(actual))
     extra = sorted(actual.difference(expected))
+    if len(names) != len(actual):
+        raise SystemExit("Duplicate archive entry")
     if manifests != ["TrainerDeck/plugin.json"] or missing or extra:
         details = []
         if manifests != ["TrainerDeck/plugin.json"]:
@@ -607,6 +627,22 @@ def validate_archive(archive_path: Path) -> None:
         if extra:
             details.append("unexpected: " + ", ".join(extra))
         raise SystemExit("Invalid Decky archive: " + "; ".join(details))
+    with zipfile.ZipFile(archive_path) as archive:
+        for source, destination in _archive_entries():
+            name = (PREFIX / destination).as_posix()
+            if archive.read(name) != _release_bytes(source):
+                raise SystemExit(f"Archive content mismatch: {name}")
+
+
+def _checksum(path: Path) -> str:
+    return f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+
+
+def verify_release(path: Path) -> None:
+    _validate_embedded_bridge_payloads()
+    validate_archive(path)
+    if path.with_suffix(".zip.sha256").read_bytes() != _checksum(path).encode("ascii"):
+        raise SystemExit(f"Checksum mismatch: {path.name}")
 
 
 def main() -> None:
@@ -635,20 +671,23 @@ def main() -> None:
             + ", ".join(stale)
         )
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(
-        OUTPUT,
-        mode="w",
-        compression=zipfile.ZIP_DEFLATED,
-        compresslevel=9,
-    ) as archive:
+    with zipfile.ZipFile(OUTPUT, mode="w") as archive:
         for source, destination in archive_entries:
-            archive.write(
-                ROOT / source,
-                (PREFIX / destination).as_posix(),
-            )
+            # Fixed timestamp and permissions keep host metadata out of the ZIP.
+            info = zipfile.ZipInfo((PREFIX / destination).as_posix())
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, _release_bytes(source), zipfile.ZIP_DEFLATED, 9)
     validate_archive(OUTPUT)
+    OUTPUT.with_suffix(".zip.sha256").write_bytes(_checksum(OUTPUT).encode("ascii"))
     print(OUTPUT)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify", action="store_true", help="Check existing ZIP against build inputs and SHA-256")
+    if parser.parse_args().verify:
+        verify_release(OUTPUT)
+        print(f"Verified {OUTPUT.name}")
+    else:
+        main()

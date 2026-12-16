@@ -1,12 +1,16 @@
 import json
 import shutil
 import ssl
+import sys
 import tempfile
 import unittest
 import urllib.error
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+
+# Match the Decky backend module path configured by main.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 
 from trainerdeck_core import (
     METADATA_FILENAME,

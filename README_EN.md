@@ -105,31 +105,32 @@ Other common checks:
 
 ### Requirements
 
-- Node.js 16.14 or later
-- pnpm 9
-- Python 3.10 or later
-- .NET SDK
+- Node.js 24.22.1 and pnpm 11.25.0
+- Python 3.12.14
+- .NET SDK 8.0.423
 
 ### Windows PowerShell
 
 ```powershell
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
 pnpm run check
 pnpm run build
 ./bridge/build.ps1 -Configuration Release
 pnpm test
 pnpm run package
+python scripts/package.py --verify
 ```
 
 ### Linux or macOS
 
 ```bash
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
 pnpm run check
 pnpm run build
 ./bridge/build.sh Release
 pnpm test
 pnpm run package
+python scripts/package.py --verify
 ```
 
 `pnpm run package` only collects and validates existing build artifacts. It does not rebuild the frontend or Bridge automatically. The installation package is generated at:
@@ -138,7 +139,18 @@ pnpm run package
 release/TrainerDeck-<version>.zip
 ```
 
-The current version produces `release/TrainerDeck-0.8.4.zip`.
+The current version produces `release/TrainerDeck-0.8.5.zip`.
+
+### Verify a release
+
+Download the ZIP and its `.sha256` file from the same GitHub Release. Run these commands in the download directory with an authenticated GitHub CLI.
+
+```bash
+sha256sum --check TrainerDeck-0.8.5.zip.sha256
+gh attestation verify TrainerDeck-0.8.5.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.8.5
+```
+
+Starting with v0.8.5, pushing a stable version tag matching `package.json` triggers the [release workflow](.github/workflows/release.yml). It builds with locked dependencies, runs tests, compares the archive with the source and build outputs, and checks the embedded Bridge payloads and Mono.Cecil. It publishes the ZIP and SHA-256 after GitHub issues a build attestation. Provenance identifies the build source and workflow. It does not guarantee runtime safety.
 
 `TrainerDeckBridgeLauncher.exe` embeds both CLR2 and CLR4 Bridge payloads. At
 runtime it selects the payload whose metadata generation exactly matches the
@@ -171,8 +183,8 @@ TrainerDeck/
 | --- | --- |
 | `src/` | Decky React/TypeScript frontend |
 | `main.py` | Decky Python entry point |
-| `trainerdeck_core.py` | Search, download, installation, and binding logic |
-| `trainerdeck_runtime.py` | Trainer runtime and Bridge session management |
+| `py_modules/trainerdeck_core.py` | Search, download, installation, and binding logic |
+| `py_modules/trainerdeck_runtime.py` | Trainer runtime and Bridge session management |
 | `bridge/` | .NET Bridge, Launcher, and build scripts |
 | `scripts/package.py` | Installation-package generation and content validation |
 | `tests/` | Python, Node.js, and Bridge regression tests |

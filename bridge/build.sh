@@ -13,8 +13,8 @@ fi
 export DOTNET_CLI_HOME="$repository_root/.tools/dotnet-home"
 export NUGET_PACKAGES="$repository_root/.tools/nuget-packages"
 
-"$dotnet_command" restore "$solution"
-"$dotnet_command" build "$solution" --configuration "$configuration" --no-restore
+"$dotnet_command" restore "$solution" --locked-mode -m:1
+"$dotnet_command" build "$solution" --configuration "$configuration" --no-restore -m:1
 
 if [[ "$artifacts" != "$repository_root/bin/bridge" ]]; then
   printf 'Refusing to clean unexpected artifact path: %s\n' "$artifacts" >&2

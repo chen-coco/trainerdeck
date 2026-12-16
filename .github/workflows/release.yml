@@ -1,0 +1,91 @@
+name: Build and release TrainerDeck
+
+on:
+  push:
+    branches: ['main', 'codex/**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version-file: .python-version
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
+      - name: Install locked dependencies and build
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run check
+          pnpm run build
+          ./bridge/build.sh Release
+      - name: Run tests
+        run: pnpm test
+      - name: Compare archive with checkout and Release outputs
+        run: |
+          pnpm run package
+          python scripts/package.py --verify
+          git ls-files --error-unmatch main.py py_modules/trainerdeck_{core,runtime}.py
+          git diff --exit-code HEAD --
+          cd release
+          sha256sum --check TrainerDeck-*.zip.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: TrainerDeck
+          path: |
+            release/TrainerDeck-*.zip
+            release/TrainerDeck-*.zip.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'chen-coco/trainerdeck'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: TrainerDeck
+      - name: Verify release digest
+        run: |
+          zip="TrainerDeck-${GITHUB_REF_NAME#v}.zip"
+          test "$(sha256sum "$zip")" = "$(cat "$zip.sha256")"
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+      - name: Attest the plugin archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ env.ZIP }}
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256" \
+            --verify-tag --title "TrainerDeck $GITHUB_REF_NAME" \
+            --notes "Install \`$ZIP\` in Decky Loader. Verify its GitHub build provenance with \`gh attestation verify $ZIP --repo $GH_REPO\`." --generate-notes
