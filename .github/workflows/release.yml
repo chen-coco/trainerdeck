@@ -3,7 +3,7 @@ name: Build and release TrainerDeck
 on:
   push:
     branches: ['main', 'codex/**']
-    tags: ['v*']
+    tags: ['v*', '[0-9]*.[0-9]*.[0-9]*-rc.*']
   pull_request:
   workflow_dispatch:
 
@@ -29,11 +29,8 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
-      - name: Check release version
-        if: github.ref_type == 'tag'
-        run: |
-          version=$(node -p 'require("./package.json").version')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
+      - name: Validate version and prepare Chinese release notes
+        run: python scripts/release_notes.py --output release/NOTES.md
       - name: Install locked dependencies and build
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
@@ -58,6 +55,7 @@ jobs:
           path: |
             release/TrainerDeck-*.zip
             release/TrainerDeck-*.zip.sha256
+            release/NOTES.md
           if-no-files-found: error
 
   windows-controls:
@@ -90,10 +88,12 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: TrainerDeck
-      - name: Verify release digest
+      - name: Verify release digest and matching notes
         run: |
           zip="TrainerDeck-${GITHUB_REF_NAME#v}.zip"
           test "$(sha256sum "$zip")" = "$(cat "$zip.sha256")"
+          test -s NOTES.md
+          grep -Fxq "## ${GITHUB_REF_NAME#v} 更新内容" NOTES.md
           echo "ZIP=$zip" >> "$GITHUB_ENV"
       - name: Attest the plugin archive
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
@@ -104,9 +104,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
           gh release create "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256" \
             --verify-tag --title "TrainerDeck $GITHUB_REF_NAME" \
-            --notes "Install \`$ZIP\` in Decky Loader. Verify its GitHub build provenance with \`gh attestation verify $ZIP --repo $GH_REPO\`." --generate-notes
+            --notes-file NOTES.md "${flags[@]}"
 
   finish-1-0:
     needs: publish
