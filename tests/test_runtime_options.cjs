@@ -13,6 +13,11 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const loaded = { exports: {} };
 new Function("require", "module", "exports", compiled)(require, loaded, loaded.exports);
+const controls = {};
+new Function("exports", ts.transpileModule(
+  fs.readFileSync(path.join(__dirname, "..", "src", "runtime-controls.ts"), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } },
+).outputText)(controls);
 const {
   filterRuntimeOptions,
   groupRuntimeOptions,
@@ -111,11 +116,15 @@ function createPanelHarness(client, initialRuntime) {
   const imports = {
     "react": react,
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
-    "@decky/ui": Object.fromEntries(["ButtonItem", "DialogButton", "Focusable", "PanelSectionRow", "TextField", "ToggleField"].map((name) => [name, name])),
+    "@decky/ui": {
+      ...Object.fromEntries(["ButtonItem", "DialogButton", "Focusable", "PanelSectionRow", "TextField", "ToggleField"].map((name) => [name, name])),
+      NavEntryPositionPreferences: { PREFERRED_CHILD: 4 },
+    },
     "./async": { withTimeout: (promise) => promise },
     "./backend": { getOptionFavorites: client.get, setOptionFavorite: client.set },
     "./i18n": { t: (zh) => zh, localizedTrainerText: (value) => value.zh_cn || value.en || "" },
     "./runtime-options-model": loaded.exports,
+    "./runtime-controls": controls,
   };
   new Function("require", "module", "exports", componentCompiled)((name) => {
     assert.ok(name in imports, `unmocked component dependency ${name}`);
@@ -176,7 +185,7 @@ function createPanelHarness(client, initialRuntime) {
 }
 
 async function testPanelWiring() {
-  const runtime = { app_id: 12, trainer_sha256: hashA, connected: true, game_available: true, options };
+  const runtime = { app_id: 12, trainer_sha256: hashA, session_id: "test-a", connected: true, game_available: true, options };
   const writes = [];
   let saved = ["money"];
   const panel = createPanelHarness({
@@ -189,17 +198,47 @@ async function testPanelWiring() {
     },
   }, runtime);
   const visible = () => panel.nodes("OriginalControl").map((node) => node.props.option.id);
+  const rows = () => panel.nodes("PanelSectionRow").filter((node) => node.key?.startsWith("option:"));
+  const preferredRow = () => rows().find((row) => row.props.children.props.preferredFocus)?.key;
+  const switchFilters = () => {
+    panel.find("ButtonItem", "查找与筛选").props.onClick();
+    panel.render();
+  };
   const search = (query) => {
     panel.find("TextField", "查找修改项").props.onChange({ currentTarget: { value: query } });
     panel.render();
   };
   await panel.settle();
   assert.deepEqual(visible(), ["money", "health", "speed", "teleport"], "loaded favorites must appear first in the actual panel");
+  assert.equal(panel.nodes("TextField").length, 0, "the panel starts with filters tucked away");
+  assert.equal(panel.nodes("ToggleField").length, 0);
+  assert.match(panel.textOf(), /已开启 1/);
+  assert.equal(panel.nodes("Focusable")[0].props.navEntryPreferPosition, 4);
+  assert.equal(preferredRow(), "option:money", "the first favorite gets default gamepad focus");
+  rows().find((row) => row.key === "option:speed").props.children.props.onGamepadFocus();
+  panel.render();
+  assert.equal(preferredRow(), "option:speed");
+  panel.unmount();
+  await panel.settle();
+  await panel.settle();
+  assert.equal(preferredRow(), "option:speed", "the same session remembers a row across QAM remounts");
+  panel.render({ ...runtime, session_id: "test-b" });
+  await panel.settle();
+  assert.equal(preferredRow(), "option:money", "a new session has no stale focus");
+  panel.render(runtime);
+  await panel.settle();
+  switchFilters();
   search("PLAYER health");
   assert.deepEqual(visible(), ["health"], "the search field must update the actual rendered controls");
+  assert.equal(preferredRow(), "option:health", "hidden rows cannot capture the navigation preference");
+  switchFilters();
+  assert.equal(panel.nodes("TextField").length, 0);
+  assert.deepEqual(visible(), ["health"], "closing filters preserves the search");
   assert.match(panel.textOf(), /1 \/ 4 项/);
   panel.find("ButtonItem", "清除筛选").props.onClick();
   panel.render();
+  assert.equal(preferredRow(), "option:speed");
+  switchFilters();
   panel.find("ButtonItem", "玩家").props.onClick();
   panel.render();
   assert.deepEqual(visible(), ["money", "teleport"], "collapsing a group must hide its controls only");
@@ -231,6 +270,7 @@ async function testPanelWiring() {
   panel.render();
   const healthStar = panel.nodes("DialogButton").find((node) => node.props.children.props["aria-label"] === "收藏: 无限生命");
   assert.ok(healthStar);
+  rows().find((row) => row.key === "option:health").props.children.props.onFocusCapture();
   healthStar.props.onClick();
   panel.render();
   assert.ok(panel.nodes("DialogButton").every((node) => node.props.disabled), "stars must be disabled while saving");
@@ -238,6 +278,7 @@ async function testPanelWiring() {
   assert.deepEqual(writes, [[12, hashA, "health", true]], "a star must call the favorites backend with the active game's executable hash");
   assert.equal(panel.originalControlActions(), 0, "favoriting must never invoke the original trainer control");
   assert.deepEqual(visible(), ["health", "money", "speed", "teleport"]);
+  assert.equal(preferredRow(), "option:health", "the same row remains preferred when it moves into Favorites");
 
   panel.find("ButtonItem", "常用收藏").props.onClick();
   panel.render();
@@ -247,6 +288,8 @@ async function testPanelWiring() {
   assert.deepEqual(visible(), []);
   panel.render({ ...runtime, app_id: 13 });
   await panel.settle();
+  assert.equal(panel.nodes("TextField").length, 0);
+  switchFilters();
   assert.equal(panel.find("TextField", "查找修改项").props.value, "", "switching games must reset the query");
   assert.equal(panel.find("ToggleField", "只看收藏").props.checked, false, "switching games must reset the filters");
   assert.equal(visible().length, 4, "switching games must reset collapsed groups");

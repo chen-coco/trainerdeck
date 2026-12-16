@@ -43,6 +43,7 @@ import {
 import { searchFlingTrainersMany } from "./fling";
 import { localizedTrainerText, t } from "./i18n";
 import { LIBRARY_ROUTE, TrainerLibrary } from "./library";
+import { stepRuntimeValue } from "./runtime-controls";
 import { RuntimeOptionsPanel } from "./runtime-options";
 import { qamInputRecoveryController } from "./input-recovery";
 import {
@@ -402,6 +403,15 @@ function RuntimeOptionRow({
     return "";
   };
   const hint = choiceHint();
+  const showSteps = hasEditor && !hasSelect &&
+    (option.value_type === "integer" || option.value_type === "number") &&
+    option.value_apply_mode !== "none" &&
+    (option.step === undefined || (Number.isFinite(option.step) && option.step > 0));
+  const adjustDraft = (direction: -1 | 1) => {
+    if (rowDisabled || !showSteps || submitting.current || composing.current) return;
+    const value = stepRuntimeValue(option, latestEdit.current?.value ?? option.value ?? "", direction);
+    if (value !== null) updateEdit({ value, fromList: false });
+  };
   const description =
     (hasSelect ? "" : validationError) ||
     option.action_error ||
@@ -514,12 +524,12 @@ function RuntimeOptionRow({
               flow-children="horizontal"
               style={{
                 alignItems: "end",
-                display: "grid",
-                gap: "7px",
-                gridTemplateColumns: "minmax(0, 1fr) auto",
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "6px",
               }}
             >
-              <div style={{ minWidth: 0 }}>
+              <div style={{ minWidth: 0, flex: "1 1 105px" }}>
                 {hasSelect && !editableChoice ? dropdown : (
                   <TextField
                     label={hasSelect
@@ -550,17 +560,34 @@ function RuntimeOptionRow({
                   />
                 )}
               </div>
-              <DialogButton
-                disabled={
-                  rowDisabled || Boolean(choiceError) ||
-                  (draft === (option.value ?? "") && option.value_apply_mode !== "invoke")
-                }
-                onClick={submitValue}
-                onOKActionDescription={actionLabel}
-                style={{ minWidth: "60px", width: "auto", padding: "0 8px" }}
-              >
-                {actionLabel}
-              </DialogButton>
+              <div style={{ display: "flex", gap: "4px", marginLeft: "auto" }}>
+                {showSteps && ([-1, 1] as const).map((direction) => {
+                  const next = stepRuntimeValue(option, draft, direction);
+                  const action = direction < 0 ? t("减少", "Decrease") : t("增加", "Increase");
+                  return (
+                    <DialogButton
+                      key={direction}
+                      disabled={rowDisabled || next === null}
+                      onClick={() => adjustDraft(direction)}
+                      onOKActionDescription={next === null ? action : `${action} → ${next}`}
+                      style={{ minWidth: "36px", width: "36px", padding: 0 }}
+                    >
+                      <span aria-label={action}>{direction < 0 ? "−" : "+"}</span>
+                    </DialogButton>
+                  );
+                })}
+                <DialogButton
+                  disabled={
+                    rowDisabled || Boolean(choiceError) ||
+                    (draft === (option.value ?? "") && option.value_apply_mode !== "invoke")
+                  }
+                  onClick={submitValue}
+                  onOKActionDescription={actionLabel}
+                  style={{ minWidth: "60px", width: "auto", padding: "0 8px" }}
+                >
+                  {actionLabel}
+                </DialogButton>
+              </div>
             </Focusable>
           )}
           {hint && <SmallNote>{hint}</SmallNote>}
@@ -738,6 +765,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
   const [binding, setBinding] = useState<InstalledTrainer | null>(null);
   const [bindingReady, setBindingReady] = useState(false);
   const [bindingRetryAttempt, setBindingRetryAttempt] = useState(0);
+  const [showSearch, setShowSearch] = useState(false);
   const [query, setQuery] = useState("");
   const [automaticQuery, setAutomaticQuery] = useState("");
   const [automaticQueryReady, setAutomaticQueryReady] = useState(false);
@@ -1157,6 +1185,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     searchRequest.current += 1;
     setBusy((current) => (current === "search" ? null : current));
     setSearchStage("");
+    setShowSearch(false);
     setQuery("");
     setAutomaticQuery("");
     setAutomaticQueryReady(false);
@@ -1665,6 +1694,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       if (selectedAppIdRef.current === operationAppId) {
         bindingRequest.current += 1;
         bindingRef.current = saved;
+        setShowSearch(false);
         setBinding(saved);
         setBindingReady(true);
         setNeedsRestart(operationRunning);
@@ -2399,7 +2429,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                   ? t("正在读取当前游戏信息", "Reading current game information")
                   : t("当前没有游戏在运行", "No game is currently running")}
             </div>
-            <SmallNote>
+            {!binding && <SmallNote>
               {target?.running
                 ? target.targetType === "shortcut"
                   ? t(
@@ -2414,7 +2444,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                   "启动游戏后会自动识别；也可以在下方输入中文或英文游戏名搜索。",
                   "Start a game to detect it automatically, or enter a Chinese or English game name below.",
                 )}
-            </SmallNote>
+            </SmallNote>}
           </div>
         </PanelSectionRow>
       </PanelSection>
@@ -2444,6 +2474,132 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           </PanelSection>
         )}
 
+      {binding && (
+        <PanelSection title={t("修改器面板", "Trainer Panel")}>
+          <PanelSectionRow>
+            <div>
+              <div style={{ fontWeight: 600 }}>{binding.title}</div>
+              <SmallNote>
+                {binding.pending_confirmation
+                  ? t("Steam 启动项尚未确认。请重新核对，或到故障恢复检查原设置。",
+                      "Steam launch options are unconfirmed. Check them again or open Recovery.")
+                  : needsRestart
+                  ? t(
+                    "本次游戏启动时尚未加载修改器，请重启游戏。",
+                    "The trainer was not loaded for this game session. Restart the game.",
+                  )
+                  : runtimeUpgradeRequired
+                    ? t(
+                      `${nativeTrainerWindowAvailable ? "原生修改器窗口保持可用；" : ""}当前仍在运行旧版同步组件${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""}；请升级同步组件并重启游戏，以支持可编辑下拉框。`,
+                      `${nativeTrainerWindowAvailable ? "The native trainer window remains available; " : ""}an older synchronization component${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""} is still running. Upgrade and restart the game to use editable dropdowns.`,
+                    )
+                  : runtime?.connected && runtime.game_available
+                    ? nativeTrainerWindowAvailable
+                      ? t(
+                        "已连接 · 原生修改器窗口与 TrainerDeck 菜单同时可用",
+                        "Connected · Native window and TrainerDeck available",
+                      )
+                      : t(
+                        "已连接 · 可连续操作",
+                        "Connected · Menu stays open after changes",
+                      )
+                    : runtime?.status === "disconnected" &&
+                        runtime.options.length > 0
+                      ? t(
+                        `${runtime.message || "bridge 连接已断开"}；上次识别的 ${runtime.options.length} 个修改项已保留，自动重连前暂不可操作。`,
+                        `${runtime.message || "The bridge is disconnected"}. ${runtime.options.length} previously detected trainer options were preserved and cannot be used until automatic reconnection.`,
+                      )
+                    : runtime?.message ||
+                      (runtime?.status === "waiting"
+                        ? t(
+                          "同步组件已准备；启动游戏后将自动连接。",
+                          "Synchronization is ready and will connect automatically after the game starts.",
+                        )
+                        : runtime?.status === "unsupported"
+                          ? t(
+                            "当前安装暂不支持直接同步。",
+                            "This installation does not currently support direct synchronization.",
+                          )
+                          : target?.running
+                            ? t(
+                              "正在等待修改器 bridge 连接。",
+                              "Waiting for the trainer bridge to connect.",
+                            )
+                            : t(
+                              "修改器已绑定；启动游戏后将随同一 Proton 前缀运行。",
+                              "The trainer is bound and will run in the same Proton prefix after the game starts.",
+                            ))}
+              </SmallNote>
+            </div>
+          </PanelSectionRow>
+          {binding.pending_confirmation ? (
+            <PanelSectionRow>
+              <ButtonItem layout="below" disabled={disabled} onClick={() => void recheckBinding()}>
+                {t("重新核对启动项", "Recheck Launch Options")}
+              </ButtonItem>
+            </PanelSectionRow>
+          ) : (!runtime?.connected || runtimeUpgradeRequired) && (
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={disabled}
+                onClick={() => void prepareCurrentBridge()}
+              >
+                {busy === "prepare-bridge"
+                  ? t("正在准备同步组件…", "Preparing synchronization…")
+                  : runtimeUpgradeRequired
+                    ? t(
+                      "升级直接同步组件",
+                      "Upgrade Direct Synchronization",
+                    )
+                    : t(
+                      "准备或修复直接同步",
+                      "Prepare or Repair Direct Synchronization",
+                    )}
+              </ButtonItem>
+            </PanelSectionRow>
+          )}
+          {runtime && (
+            <RuntimeOptionsPanel
+              runtime={runtime}
+              renderOption={(option) => (
+                <RuntimeOptionRow
+                  key={`${runtime.session_id}:${option.id}`}
+                  option={option}
+                  connected={runtime.connected === true}
+                  disabled={
+                    disabled || needsRestart || binding.pending_confirmation === true || runtimeUpgradeRequired ||
+                    runtimeRequest !== null || !runtime.connected ||
+                    runtime.game_available !== true
+                  }
+                  gameAvailable={runtime.game_available === true}
+                  onToggle={(desired) => void changeRuntimeOption(option, desired)}
+                  onValue={(value) => changeRuntimeValue(option, value)}
+                  onAction={() => void invokeRuntimeAction(option)}
+                />
+              )}
+            />
+          )}
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={disabled}
+              onClick={() => void removeBinding()}
+            >
+              {t("解除绑定（保留文件）", "Unbind (Keep Files)")}
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+      )}
+
+      {binding && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={disabled} onClick={() => setShowSearch((open) => !open)}>
+            {showSearch ? t("收起搜索", "Hide Search") : t("搜索其他修改器", "Find Another Trainer")}
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      {(!binding || showSearch) && (
       <PanelSection title={t("搜索修改器", "Search Trainers")}>
         <PanelSectionRow>
           <TextField
@@ -2578,123 +2734,6 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           );
         })}
       </PanelSection>
-
-      {binding && (
-        <PanelSection title={t("修改器面板", "Trainer Panel")}>
-          <PanelSectionRow>
-            <div>
-              <div style={{ fontWeight: 600 }}>{binding.title}</div>
-              <SmallNote>
-                {binding.pending_confirmation
-                  ? t("Steam 启动项尚未确认。请重新核对，或到故障恢复检查原设置。",
-                      "Steam launch options are unconfirmed. Check them again or open Recovery.")
-                  : needsRestart
-                  ? t(
-                    "本次游戏启动时尚未加载修改器，请重启游戏。",
-                    "The trainer was not loaded for this game session. Restart the game.",
-                  )
-                  : runtimeUpgradeRequired
-                    ? t(
-                      `${nativeTrainerWindowAvailable ? "原生修改器窗口保持可用；" : ""}当前仍在运行旧版同步组件${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""}；请升级同步组件并重启游戏，以支持可编辑下拉框。`,
-                      `${nativeTrainerWindowAvailable ? "The native trainer window remains available; " : ""}an older synchronization component${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""} is still running. Upgrade and restart the game to use editable dropdowns.`,
-                    )
-                  : runtime?.connected && runtime.game_available
-                    ? nativeTrainerWindowAvailable
-                      ? t(
-                        "已连接修改器核心。原生修改器窗口与 TrainerDeck 菜单同时可用；修改后菜单保持打开，可继续操作其他项目。",
-                        "Connected to the trainer core. The native trainer window and TrainerDeck menu are both available; the menu stays open after changes so you can continue with other options.",
-                      )
-                      : t(
-                        "已连接修改器核心。修改后菜单保持打开，可继续操作其他项目；失败时会留在此处显示原因。",
-                        "Connected to the trainer core. The menu stays open after changes so you can continue with other options; failures remain visible here.",
-                      )
-                    : runtime?.status === "disconnected" &&
-                        runtime.options.length > 0
-                      ? t(
-                        `${runtime.message || "bridge 连接已断开"}；上次识别的 ${runtime.options.length} 个修改项已保留，自动重连前暂不可操作。`,
-                        `${runtime.message || "The bridge is disconnected"}. ${runtime.options.length} previously detected trainer options were preserved and cannot be used until automatic reconnection.`,
-                      )
-                    : runtime?.message ||
-                      (runtime?.status === "waiting"
-                        ? t(
-                          "同步组件已准备；启动游戏后将自动连接。",
-                          "Synchronization is ready and will connect automatically after the game starts.",
-                        )
-                        : runtime?.status === "unsupported"
-                          ? t(
-                            "当前安装暂不支持直接同步。",
-                            "This installation does not currently support direct synchronization.",
-                          )
-                          : target?.running
-                            ? t(
-                              "正在等待修改器 bridge 连接。",
-                              "Waiting for the trainer bridge to connect.",
-                            )
-                            : t(
-                              "修改器已绑定；启动游戏后将随同一 Proton 前缀运行。",
-                              "The trainer is bound and will run in the same Proton prefix after the game starts.",
-                            ))}
-              </SmallNote>
-            </div>
-          </PanelSectionRow>
-          {binding.pending_confirmation ? (
-            <PanelSectionRow>
-              <ButtonItem layout="below" disabled={disabled} onClick={() => void recheckBinding()}>
-                {t("重新核对启动项", "Recheck Launch Options")}
-              </ButtonItem>
-            </PanelSectionRow>
-          ) : (!runtime?.connected || runtimeUpgradeRequired) && (
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={disabled}
-                onClick={() => void prepareCurrentBridge()}
-              >
-                {busy === "prepare-bridge"
-                  ? t("正在准备同步组件…", "Preparing synchronization…")
-                  : runtimeUpgradeRequired
-                    ? t(
-                      "升级直接同步组件",
-                      "Upgrade Direct Synchronization",
-                    )
-                    : t(
-                      "准备或修复直接同步",
-                      "Prepare or Repair Direct Synchronization",
-                    )}
-              </ButtonItem>
-            </PanelSectionRow>
-          )}
-          {runtime && (
-            <RuntimeOptionsPanel
-              runtime={runtime}
-              renderOption={(option) => (
-                <RuntimeOptionRow
-                  key={`${runtime.session_id}:${option.id}`}
-                  option={option}
-                  connected={runtime.connected === true}
-                  disabled={
-                    disabled || needsRestart || binding.pending_confirmation === true || runtimeUpgradeRequired ||
-                    runtimeRequest !== null || !runtime.connected ||
-                    runtime.game_available !== true
-                  }
-                  gameAvailable={runtime.game_available === true}
-                  onToggle={(desired) => void changeRuntimeOption(option, desired)}
-                  onValue={(value) => changeRuntimeValue(option, value)}
-                  onAction={() => void invokeRuntimeAction(option)}
-                />
-              )}
-            />
-          )}
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              disabled={disabled}
-              onClick={() => void removeBinding()}
-            >
-              {t("解除绑定（保留文件）", "Unbind (Keep Files)")}
-            </ButtonItem>
-          </PanelSectionRow>
-        </PanelSection>
       )}
 
       <PanelSection title={t("安全提示", "Safety Notice")}>

@@ -26,18 +26,24 @@ function loadSource(file, dependencies) {
 // Render the real page functions. Defer effects so route/visibility tests never
 // contact Steam or the network; selected effects are explicitly exercised below.
 let hookContext;
+let simulateBinding = false;
 const react = {
   Fragment: "Fragment",
   useState(initial) {
+    // Render a saved binding through the real Steam binding effect below.
+    const index = hookContext.index++;
+    if (simulateBinding && hookContext.saved.has(index)) return [hookContext.saved.get(index), () => {}];
     const value = typeof initial === "function" ? initial() : initial;
-    return [value, () => {}];
+    return [value, (next) => {
+      if (next?.bound_at) hookContext.saved.set(index, next);
+    }];
   },
   useRef: (current) => ({ current }),
   useCallback: (callback) => callback,
   useEffect: (callback, dependencies) => hookContext.effects.push({ callback, dependencies }),
 };
 function render(component, props = {}) {
-  hookContext = { effects: [] };
+  hookContext = { effects: [], index: 0, saved: hookContext?.saved ?? new Map() };
   const tree = component(props);
   return { tree, effects: hookContext.effects };
 }
@@ -113,6 +119,7 @@ const index = loadSource("src/index.tsx", {
   "./library": library,
   "./settings": settings,
   "./recovery": recovery,
+  "./runtime-controls": {},
   "./runtime-options": { RuntimeOptionsPanel: () => null },
   "./automatic-add": {
     decideAutomaticAdd: () => { automaticDecisions++; return { action: "wait" }; },
@@ -139,6 +146,7 @@ assert.equal(routes.get(library.LIBRARY_ROUTE).options.exact, true);
 
 const home = render(plugin.content.type, plugin.content.props);
 assert.equal(nodes(home.tree).filter((node) => node.type === library.TrainerLibrary).length, 0, "The main panel must not contain the library");
+assert.ok(nodes(home.tree).some((node) => node.props?.title === "Search Trainers"));
 click(home.tree, "Open Settings");
 assert.deepEqual(navigation.splice(0), ["close-menus", settings.SETTINGS_ROUTE]);
 assert.equal(cancelledRecovery, 1, "Navigation cancels the focus-recovery transition before closing menus");
@@ -174,8 +182,26 @@ assert.equal(automaticDecisions, 1, "Opening the library must skip automatic-add
 assert.equal(searches, 0);
 assert.equal(notifications.length, 0);
 
-plugin.onDismount();
+const bindingEffect = home.effects.find(({ callback }) => callback.toString().includes("getBinding"));
+assert.ok(bindingEffect);
+global.window = { setTimeout(fn) { fn(); return 1; }, clearTimeout() {} };
+shared["./backend"].getBinding = async () => ({
+  id: "local", title: "Local Trainer", app_id: 367520, bound_at: "test", pending_confirmation: true,
+});
+const cleanup = bindingEffect.callback();
+setImmediate(() => {
+  simulateBinding = true;
+  const bound = render(plugin.content.type, plugin.content.props);
+  const titles = nodes(bound.tree).map((node) => node.props?.title);
+  assert.ok(titles.includes("Trainer Panel"));
+  assert.ok(!titles.includes("Search Trainers"));
+  assert.match(text(bound.tree), /Recheck Launch Options/);
+  assert.match(text(bound.tree), /Find Another Trainer/);
+  cleanup();
+  delete global.window;
+  plugin.onDismount();
 assert.equal(unregisteredRecovery, 1);
 assert.equal(routes.size, 0);
 assert.ok(removedRoutes.includes("/trainerdeck/library"), "Unload must remove the library route");
 console.log("Trainer library navigation and automatic-search isolation tests passed");
+});

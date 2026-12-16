@@ -11,6 +11,10 @@ assert.ok(rowSource.length > 1000);
 const compiled = ts.transpileModule(rowSource + "\nexports.Row = RuntimeOptionRow;", {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
+const controls = {};
+new Function("exports", ts.transpileModule(fs.readFileSync("src/runtime-controls.ts", "utf8"), {
+  compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+}).outputText)(controls);
 
 function rowHarness(option, reply = async () => true) {
   const slots = [];
@@ -21,6 +25,7 @@ function rowHarness(option, reply = async () => true) {
   const jsx = (type, props) => ({ type, props: props || {} });
   const context = {
     exports: {}, require: () => ({ jsx, jsxs: jsx }),
+    stepRuntimeValue: controls.stepRuntimeValue,
     useState(initial) {
       const index = cursor++;
       if (!(index in slots)) slots[index] = initial;
@@ -88,7 +93,7 @@ const base = {
 };
 const field = (nodes) => nodes("TextField")[0].props;
 const dropdown = (nodes) => nodes("Dropdown")[0].props;
-const action = (nodes) => nodes("DialogButton")[0].props;
+const action = (nodes) => nodes("DialogButton").at(-1).props;
 const notes = (nodes) => nodes("SmallNote").map((node) => node.props.children).join(" ");
 const type = (nodes, value) => field(nodes).onChange({ currentTarget: { value } });
 const choose = (nodes, data) => dropdown(nodes).onChange({ data });
@@ -108,6 +113,7 @@ async function checkEditableInput() {
   assert.equal(nodes("Dropdown").length, 1);
   assert.equal(nodes("TextField").length, 1);
   assert.equal(action(nodes).children, "保存");
+  assert.equal(nodes("DialogButton").length, 1, "numeric-looking location names must not offer steps");
   assert.equal(action(nodes).onOKActionDescription, "保存");
   assert.equal(dropdown(nodes).focusable, true);
   assert.ok(nodes("Focusable").some(({ props }) => props["flow-children"] === "horizontal"),
@@ -308,12 +314,37 @@ async function checkOtherControls() {
   assert.equal(nodes("ToggleField").length, 1);
   assert.equal(field(nodes).mustBeNumeric, true);
   assert.equal(action(nodes).disabled, true);
+  const minus = (tree) => tree("DialogButton")[0].props;
+  const plus = (tree) => tree("DialogButton")[1].props;
+  assert.equal(nodes("DialogButton").length, 3);
+  assert.equal(minus(nodes).disabled, true);
+  assert.equal(plus(nodes).disabled, false);
+  plus(nodes).onClick();
+  plus(nodes).onClick();
+  nodes = numeric.render();
+  assert.equal(field(nodes).value, "3", "two fast steps accumulate before the next render");
+  assert.deepEqual(numeric.emitted, [], "stepping must never write a value");
+  minus(nodes).onClick();
+  nodes = numeric.render();
+  await submit(nodes);
+  assert.deepEqual(numeric.emitted, ["2"], "only explicit confirmation writes the draft");
+  nodes = numeric.render({ value: "2" });
+  type(nodes, "10");
+  nodes = numeric.render();
+  assert.equal(plus(nodes).disabled, true);
+  plus(nodes).onClick();
+  assert.equal(field(numeric.render()).value, "10", "boundaries block stepping even for stale clicks");
+  nodes = numeric.render({ value_pending: true });
+  assert.equal(minus(nodes).disabled, true);
+  minus(nodes).onClick();
+  nodes = numeric.render({ value_pending: false });
+  assert.equal(field(nodes).value, "10");
   type(nodes, "11");
   await submit(numeric.render());
-  assert.deepEqual(numeric.emitted, [], "ordinary numeric limits still apply");
+  assert.deepEqual(numeric.emitted, ["2"], "ordinary numeric limits still apply");
   type(nodes, "7");
   enter(numeric.render());
-  assert.deepEqual(numeric.emitted, ["7"], "ordinary numeric fields retain Enter");
+  assert.deepEqual(numeric.emitted, ["2", "7"], "ordinary numeric fields retain Enter");
 }
 
 (async () => {

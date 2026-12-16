@@ -31,7 +31,7 @@ function harness(overrides = {}) {
     releaseSharedInstallLock: () => calls.push(["unlock"]),
     t: (zh) => zh, errorText: String,
     notify: (...args) => calls.push(["notice", ...args]),
-    setBusy() {}, setLibraryRefreshKey() {}, setBinding() {}, setBindingReady() {},
+    setBusy() {}, setShowSearch() {}, setLibraryRefreshKey() {}, setBinding() {}, setBindingReady() {},
     setNeedsRestart: (value) => calls.push(["restart", value]),
     acceptRuntimeSnapshot() {}, appendWarning() {},
     withTimeout: (promise) => promise,
