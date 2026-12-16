@@ -1599,6 +1599,19 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(update=update):
                 self.assertFalse(_sanitize_option({**base, **update})["value_controllable"])
 
+    def test_choice_list_status_is_separate_from_verified_text_input(self):
+        raw = dict(id="slot", kind="select", value="0012", value_type="text",
+                   value_apply_mode="invoke", value_controllable=True,
+                   choices=[], choice_status="unavailable", choice_editable=True)
+        self.assertTrue(_sanitize_option(raw)["value_controllable"])
+        self.assertFalse(_sanitize_option(dict(raw, choice_editable=False))["value_controllable"])
+        limited = dict(raw, choice_status="partial", choices=["1", "01", "营地"])
+        self.assertEqual(_sanitize_option(limited)["choices"], limited["choices"])
+        self.assertEqual(_sanitize_option(limited)["choice_status"], "partial")
+        for bad in (dict(raw, choices=["1"]), dict(raw, choice_status="other"),
+                    dict(limited, choices=["1", ""]), dict(raw, choice_status={})):
+            self.assertFalse(_sanitize_option(bad)["value_controllable"])
+
     async def test_selection_command_validates_choices_and_waits_for_fresh_snapshot(self):
         session_id = "session-selections"
         reader, writer = await self.connect_bridge(session_id=session_id)

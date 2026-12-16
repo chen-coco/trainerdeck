@@ -140,6 +140,56 @@ class LibraryRpcTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([record["id"] for record in remaining], [other["id"]])
         self.assertTrue(Path(other["executable"]).is_file())
 
+    async def test_snapshot_and_confirmation_round_trip_without_blocking_event_loop(self):
+        installed = await self.download()
+        core = self.plugin._ensure_core()
+        event_thread = threading.get_ident()
+        scan = core.list_installed
+
+        def off_loop_scan():
+            self.assertNotEqual(threading.get_ident(), event_thread)
+            return scan()
+
+        with mock.patch.object(core, "list_installed", side_effect=off_loop_scan) as scans:
+            pending = await self.plugin.bind_trainer(
+                1234, installed["id"], installed["executable"], "before", "after",
+                "Test", "steam", "", "app", installed["folder"], True,
+            )
+            self.assertTrue(pending["pending_confirmation"])
+            self.assertEqual(await self.plugin.get_binding(1234), pending)
+            scans.reset_mock()
+            snapshot = await self.plugin.library_snapshot()
+            scans.assert_called_once()
+            self.assertEqual(snapshot["installations"], [installed])
+            self.assertEqual(snapshot["bindings"], await self.plugin.list_bindings())
+            self.assertTrue(snapshot["bindings"][0]["pending_confirmation"])
+            with self.assertRaisesRegex(TrainerDeckError, "已变化"):
+                await self.plugin.confirm_trainer_binding(1234, installed["id"], "stale")
+            confirmed = await self.plugin.confirm_trainer_binding(
+                1234, installed["id"], pending["bound_at"],
+            )
+            self.assertEqual(confirmed, {**pending, "pending_confirmation": False})
+            self.assertFalse((await self.plugin.library_snapshot())["bindings"][0]["pending_confirmation"])
+
+    async def test_corrupt_recovery_data_blocks_binding_even_after_plugin_reload(self):
+        installed = await self.download()
+        await self.prepare_and_bind(installed)
+        core = self.plugin._ensure_core()
+        backup = core.bindings_backup_path.read_bytes()
+        await self.plugin._unload()
+        core.bindings_path.write_bytes(b'{"1234":')
+        self.plugin = self.make_plugin()
+        await self.plugin._main()
+        self.assertTrue(self.plugin.runtime_started)
+        self.assertEqual(self.plugin.runtime._prepared, {})
+        self.assertEqual(await self.plugin.list_installed(), [installed])
+        with self.assertRaisesRegex(TrainerDeckError, "无法确认绑定状态"):
+            await self.plugin.library_snapshot()
+        with self.assertRaisesRegex(TrainerDeckError, "无法确认绑定状态"):
+            await self.plugin.bind_trainer(5678, installed["id"], installed["executable"])
+        self.assertEqual(core.bindings_path.read_bytes(), b'{"1234":')
+        self.assertEqual(core.bindings_backup_path.read_bytes(), backup)
+
     def runtime_ownership(self):
         runtime = self.plugin.runtime
         return copy.deepcopy({

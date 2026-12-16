@@ -56,6 +56,8 @@ namespace TrainerDeckBridge
 
         public bool choice_editable { get; set; }
 
+        public string choice_status { get; set; }
+
         public double? minimum { get; set; }
 
         public double? maximum { get; set; }
@@ -68,7 +70,7 @@ namespace TrainerDeckBridge
 
         internal bool ActionWithoutInput { get; set; }
 
-        internal bool ChoicesReadable { get; set; }
+        internal bool CanSubmitChoice { get; set; }
     }
 
     internal sealed class CommandResult
@@ -100,7 +102,7 @@ namespace TrainerDeckBridge
             message["session_id"] = sessionId;
             message["trainer_sha256"] = trainerSha256 ?? string.Empty;
             message["ui_fingerprint"] = uiFingerprint ?? string.Empty;
-            message["bridge_version"] = "0.7.2";
+            message["bridge_version"] = "0.8.6";
             message["state_authority"] = "core_callback";
             message["value_state_authority"] = "ui_control_readback";
             message["capabilities"] = new[]
@@ -114,7 +116,8 @@ namespace TrainerDeckBridge
                 "auto_return_confirmation_v1",
                 "localized_widget_fallback_v1",
                 "nonblocking_ui_commands_v1",
-                "independent_heartbeat_v1"
+                "independent_heartbeat_v1",
+                "selection_snapshot_v2"
             };
             return message;
         }

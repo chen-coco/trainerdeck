@@ -6,7 +6,7 @@ const ts = require("typescript");
 // Exercise the real shared binding transaction with a local installation.
 const source = fs.readFileSync("src/index.tsx", "utf8");
 const start = source.indexOf("const installAndBind = useCallback(async (");
-const endMarker = "}, [acceptRuntimeSnapshot, appendWarning]);";
+const endMarker = "}, [appendWarning]);";
 const end = source.indexOf(endMarker, start);
 assert.ok(start >= 0 && end > start);
 const transaction = source.slice(start, end + endMarker.length)
@@ -24,6 +24,7 @@ function harness(overrides = {}) {
   const freshBinding = { id: "previous", original_launch_options: "original options" };
   const context = {
     exports: {},
+    bindingRequest: { current: 0 }, restartNeeded: new Map(),
     targetRef: { current: target }, selectedAppIdRef: { current: 10 },
     installInFlight: { current: null }, bindingRef: { current: null },
     sharedInstallLock: () => null, acquireSharedInstallLock: () => true,
@@ -40,7 +41,8 @@ function harness(overrides = {}) {
     getBinding: async () => freshBinding,
     launchOptionsBeforeBinding: (_details, binding) => { assert.equal(binding, freshBinding); return binding.original_launch_options; },
     buildTrainerLaunchOptions: (...args) => { calls.push(["options", ...args]); return "new options"; },
-    bindTrainer: async (...args) => { calls.push(["bind", ...args]); return installation; },
+    bindTrainer: async (...args) => { calls.push(["bind", ...args]); return { ...installation, bound_at: "now", pending_confirmation: true }; },
+    confirmTrainerBinding: async (...args) => { calls.push(["confirm", ...args]); return installation; },
     writeLaunchOptionsSafely: async (...args) => calls.push(["write", ...args]),
     getTrainerRuntime: async () => ({ app_id: 10 }),
     ...overrides,
@@ -55,10 +57,23 @@ function harness(overrides = {}) {
   assert.equal(reused.calls.some(([name]) => name === "download"), false, "library binding must never download again");
   assert.deepEqual(reused.calls.find(([name]) => name === "prepare").slice(1), [10, "local", installation.folder], "prepare the exact selected folder");
   const bindingCall = reused.calls.find(([name]) => name === "bind");
-  assert.equal(bindingCall.at(-1), installation.folder, "persist the exact selected installation");
+  assert.equal(bindingCall.at(-1), true);
+  assert.deepEqual(reused.calls.find(([name]) => name === "confirm"), ["confirm", 10, "local", "now"]);
+  assert.ok(reused.calls.findIndex(([name]) => name === "confirm") > reused.calls.findIndex(([name]) => name === "write"));
+  assert.equal(bindingCall.at(-2), installation.folder, "persist the exact selected installation");
   assert.ok(reused.calls.indexOf(bindingCall) < reused.calls.findIndex(([name]) => name === "write"), "record recovery data before changing Steam launch options");
   assert.equal(reused.context.installInFlight.current, null);
   assert.equal(reused.context.bindingRef.current, installation);
+
+  const rejected = harness({ writeLaunchOptionsSafely: async () => { throw new Error("Steam failed"); } });
+  assert.equal(await rejected.bind(), false);
+  assert.equal(rejected.context.bindingRef.current.pending_confirmation, true);
+  assert.ok(!rejected.calls.some(([name]) => name === "confirm"));
+  const stale = harness({ confirmTrainerBinding: async () => { throw new Error("stale"); } });
+  assert.equal(await stale.bind(), false);
+  assert.equal(stale.context.bindingRef.current.pending_confirmation, true);
+  const noRuntime = harness({ getTrainerRuntime: async () => { throw new Error("bridge offline"); } });
+  assert.equal(await noRuntime.bind(), true, "failed runtime refresh cannot undo a successful Steam write");
 
   const changedShortcut = harness({ readAppDetails: async () => ({ ...target, shortcutExe: "/different/game.exe" }) });
   assert.equal(await changedShortcut.bind(), false);

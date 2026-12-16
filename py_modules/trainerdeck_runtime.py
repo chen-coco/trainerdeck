@@ -204,8 +204,11 @@ def _sanitize_option(raw: Any) -> dict[str, Any] | None:
     choice_editable = False
     if kind == "select":
         raw_choices = raw.get("choices")
+        choice_status = raw.get("choice_status", "ready")
         choices_valid = (
             isinstance(raw_choices, list)
+            and choice_status in ("ready", "partial", "unavailable")
+            and (choice_status != "unavailable" or not raw_choices)
             and len(raw_choices) <= 128
             and isinstance(raw.get("choice_editable"), bool)
             and all(
@@ -219,7 +222,10 @@ def _sanitize_option(raw: Any) -> dict[str, Any] | None:
         if choices_valid:
             choices = list(dict.fromkeys(raw_choices))
             choice_editable = raw["choice_editable"]
-        value_controllable = value_controllable and choices_valid and value_type == "text"
+        value_controllable = (
+            value_controllable and choices_valid and value_type == "text"
+            and (choice_editable or bool(choices))
+        )
     if value_controllable and action_controllable:
         # A control cannot be both a value-bearing input_set action and a pure
         # no-input action. Treat a contradictory bridge contract as unsupported.
@@ -254,6 +260,7 @@ def _sanitize_option(raw: Any) -> dict[str, Any] | None:
     if kind == "select":
         option["choices"] = choices
         option["choice_editable"] = choice_editable
+        option["choice_status"] = choice_status if choices_valid else "unavailable"
     value = _safe_text(raw.get("value"), 200)
     if value:
         option["value"] = value

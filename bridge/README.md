@@ -1,6 +1,6 @@
 # TrainerDeck FLiNG unified managed bridge
 
-This directory contains the Bridge 0.7.2 implementation bundled with TrainerDeck v0.7.2
+This directory contains the Bridge 0.8.6 implementation bundled with TrainerDeck v0.8.6
 for FLiNG's managed WPF and WinForms trainers. It does not send keyboard
 input and it preserves CheatDeck's hotkey and original-window workflows.
 
@@ -115,13 +115,24 @@ is invoked as `ExecuteTrainerCommand(option.ID, "")`, and the native core reads
 the staged value through `TrainerCall_GetInputValue`.
 
 `<combobox>` controls publish `kind: "select"`, `value_type: "text"`,
-`value_apply_mode: "invoke"`, `choices`, and `choice_editable`. Choices and
-editability are read from the original WPF ComboBox on every snapshot, so shared
-location lists remain synchronized. Non-editable controls accept only current
-choices; editable controls also accept a new name. Names preserve their exact
-string identity (for example, `"01"` is not converted to `"1"`). Each list is
-limited to 128 names, each at most 200 characters, with no control characters.
-Unsupported item data disables value control for that option.
+`value_apply_mode: "invoke"`, `choices`, `choice_editable`, and `choice_status`.
+Bridge 0.8.6 advertises `selection_snapshot_v2`. It reads each WPF ComboBox
+independently and republishes changes to item order, content, status or text
+entry permissions even if the selected text stays the same. A command receipt
+can precede a subsequent list update.
+
+- `ready` indicates a complete list, which can be empty.
+- `partial` keeps the verified subset when an entry is invalid, enumeration
+  fails partway through, or a limit is reached.
+- `unavailable` carries an empty list when no entries can be verified.
+
+Each capture inspects up to 512 items and publishes up to 128 unique names in
+order. Names must be nonempty strings of at most 200 UTF-16 code units with
+no control characters or surrounding whitespace. `"01"` and `"1"` remain
+distinct. The Bridge accepts string items and plain string content from WPF
+ComboBoxItem objects. Manual entry requires a confirmed editable ComboBox
+with `IsReadOnly` false. A picker can submit only a verified item from its
+current list. Unknown permissions or a disabled control block submission.
 
 Editable dropdowns display an input field alongside the list at all times. Both
 Save Location and Teleport in Dawnwalker's original UI are editable; regression
@@ -149,7 +160,8 @@ only for a complete list whose IDs do not contradict that alignment.
 
 Run `powershell -File tests/Test-BridgeSelections.ps1` after building to verify
 selection writes, dynamic lists, button-only actions, ID matching, and fallback
-behavior against a WPF fixture. Optional `-UiAssembly`, `-ChineseMenu`, and
+behavior for both payloads in a .NET Framework 4 WPF fixture. Optional
+`-UiAssembly`, `-ChineseMenu`, and
 `-EnglishMenu` paths run the same checks against a locally extracted Dawnwalker
 UI assembly and its original menu resources. These tests substitute the native
 command delegate and do not verify game-memory effects.
@@ -173,7 +185,7 @@ revision. The transport is deliberately plain TCP because it is restricted to
 Bridge to backend:
 
 ```json
-{"type":"hello","protocol":1,"token":"...","app_id":2072450,"session_id":"0123456789abcdef0123456789abcdef","trainer_sha256":"...","ui_fingerprint":"...","bridge_version":"0.7.2","capabilities":["toggle_command_v1","action_command_v1","value_snapshot_v1","value_command_v1","value_command_receipt_v1","trainer_window_visible_v1","auto_return_confirmation_v1","localized_widget_fallback_v1","nonblocking_ui_commands_v1","independent_heartbeat_v1"]}
+{"type":"hello","protocol":1,"token":"...","app_id":2072450,"session_id":"0123456789abcdef0123456789abcdef","trainer_sha256":"...","ui_fingerprint":"...","bridge_version":"0.8.6","capabilities":["toggle_command_v1","action_command_v1","value_snapshot_v1","value_command_v1","value_command_receipt_v1","trainer_window_visible_v1","auto_return_confirmation_v1","localized_widget_fallback_v1","nonblocking_ui_commands_v1","independent_heartbeat_v1","selection_snapshot_v2"]}
 {"type":"snapshot","token":"...","session_id":"0123456789abcdef0123456789abcdef","revision":1,"game_available":true,"options":[{"id":"N1","kind":"toggle_with_input_adjustment","labels":{"zh_cn":"游戏速度","zh_tw":"遊戲速度","en":"Game Speed"},"tooltips":{},"group":{},"tooltip_style":"normal","active":false,"controllable":true,"value":"1.0","value_controllable":true,"value_type":"number","value_apply_mode":"stage_then_toggle","minimum":0.5,"maximum":10.0,"step":0.5}]}
 {"type":"command_accepted","token":"...","session_id":"0123456789abcdef0123456789abcdef","request_id":"42","status":"queued"}
 {"type":"command_accepted","token":"...","session_id":"0123456789abcdef0123456789abcdef","request_id":"43","status":"staged","operation":"value","value":"1.5","invoked":false}

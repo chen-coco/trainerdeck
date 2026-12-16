@@ -29,6 +29,7 @@ import { withTimeout } from "./async";
 import { decideAutomaticAdd } from "./automatic-add";
 import {
   bindTrainer,
+  confirmTrainerBinding,
   downloadTrainer,
   getBinding,
   getBackendStatus,
@@ -211,6 +212,7 @@ const REQUIRED_RUNTIME_CAPABILITIES = [
   "localized_widget_fallback_v1",
   "nonblocking_ui_commands_v1",
   "independent_heartbeat_v1",
+  "selection_snapshot_v2",
 ] as const;
 
 function RuntimeOptionRow({
@@ -227,29 +229,38 @@ function RuntimeOptionRow({
   connected: boolean;
   gameAvailable: boolean;
   onToggle: (desired: boolean) => void;
-  onValue: (value: string) => void;
+  onValue: (value: string) => Promise<boolean>;
   onAction: () => void;
 }) {
-  const [draft, setDraft] = useState(option.value ?? "");
-  const [dirty, setDirty] = useState(false);
+  type Edit = { value: string; fromList: boolean };
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const latestEdit = useRef<Edit | null>(null);
+  const submitting = useRef(false);
+  const composing = useRef(false);
+  const draft = edit?.value ?? option.value ?? "";
   const [focused, setFocused] = useState(false);
   const [gamepadFocused, setGamepadFocused] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [tooltipPinned, setTooltipPinned] = useState(false);
   const [validationError, setValidationError] = useState("");
-  const valueWasPending = useRef(false);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const label = localizedTrainerText(option.labels) || option.id;
   const tooltip = localizedTrainerText(option.tooltips);
-  const hasToggle = option.controllable && option.active !== null;
-  const hasValue = option.value_controllable;
   const hasSelect = option.kind === "select";
-  const choices = option.choices ?? [];
-  const editableChoice = hasSelect && option.choice_editable === true;
-  const hasAction = option.action_controllable && !hasToggle && !hasValue;
+  const hasToggle = !hasSelect && option.controllable && option.active !== null;
+  const hasValue = option.value_controllable && (
+    !hasSelect || (option.value_type === "text" && option.value_apply_mode === "invoke")
+  );
+  const editableChoice = hasSelect && hasValue && option.choice_editable === true;
+  const choices = option.choice_status === "unavailable" ? [] : option.choices ?? [];
+  const canChoose = hasSelect && hasValue && choices.length > 0;
+  const hasEditor = hasValue && (!hasSelect || editableChoice || canChoose);
+  const hasAction = !hasSelect && option.action_controllable && !hasToggle && !hasValue;
   const valueIsNumeric = option.value_type !== "text";
   const rowDisabled =
     disabled ||
+    !connected ||
+    (hasSelect && !hasEditor) ||
     option.pending ||
     option.value_pending ||
     option.action_pending ||
@@ -261,21 +272,8 @@ function RuntimeOptionRow({
     option.tooltip_style === "important" ? "#ff6b73" : "#66c0f4";
 
   useEffect(() => {
-    if (option.value_pending) {
-      valueWasPending.current = true;
-      return;
-    }
-    const selectionApplied = hasSelect && valueWasPending.current && !option.value_error;
-    valueWasPending.current = false;
-    if (!dirty || draft === (option.value ?? "") || selectionApplied) {
-      setDraft(option.value ?? "");
-      setDirty(false);
-      setValidationError("");
-    }
-  }, [dirty, draft, hasSelect, option.value, option.value_pending, option.value_error]);
-
-  useEffect(() => {
-    if ((!focused && !gamepadFocused) || !tooltip) {
+    // Keep the actual picker/input in view while Steam's keyboard is open.
+    if (hasSelect || (!focused && !gamepadFocused) || !tooltip) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -285,18 +283,29 @@ function RuntimeOptionRow({
       });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [focused, gamepadFocused, tooltip]);
+  }, [focused, gamepadFocused, hasSelect, tooltip]);
 
-  const validateValue = (): string => {
-    const value = draft.trim();
+  const updateEdit = (next: Edit | null) => {
+    // Steam can deliver the last input event and button click in the same render.
+    latestEdit.current = next;
+    setEdit(next);
+    setValidationError("");
+  };
+  const validateValue = (value: string, fromList: boolean): string => {
     if (!value) {
-      return t("请输入数值", "Enter a value");
+      return hasSelect
+        ? editableChoice
+          ? t("请输入名称或数值", "Enter a name or value")
+          : t("请从列表中选择", "Choose from the list")
+        : t("请输入数值", "Enter a value");
     }
-    if (value.length > 200) {
-      return t("输入内容过长", "The value is too long");
-    }
-    if (hasSelect && !editableChoice && !choices.includes(value)) {
-      return t("请选择列表中的位置", "Select a location from the list");
+    if (value.includes("\0")) return t("输入含有无效字符", "Invalid character in input");
+    if (value.length > 200) return t("输入内容过长", "The value is too long");
+    // A list entry removed during editing must not silently become free text.
+    if (hasSelect && (fromList || !editableChoice) && !choices.includes(value)) {
+      return editableChoice
+        ? t("所选项已失效，请重新选择或手动输入", "Selection unavailable. Choose again or type a value.")
+        : t("请从列表中选择", "Choose from the list");
     }
     if (!valueIsNumeric) {
       return "";
@@ -323,11 +332,20 @@ function RuntimeOptionRow({
     return "";
   };
 
-  const submitValue = () => {
-    const error = validateValue();
+  const submitValue = async () => {
+    if (rowDisabled || !hasEditor || submitting.current || composing.current) return;
+    const current = latestEdit.current;
+    const value = (current?.value ?? option.value ?? "").trim();
+    const error = validateValue(value, current?.fromList === true);
     setValidationError(error);
-    if (!error) {
-      onValue(draft.trim());
+    if (error) return;
+    submitting.current = true;
+    try {
+      // The final RPC result can arrive without a rendered pending frame. On
+      // success resume following the native control, even when it was cleared.
+      if (await onValue(value) && latestEdit.current === current) updateEdit(null);
+    } finally {
+      submitting.current = false;
     }
   };
 
@@ -354,18 +372,50 @@ function RuntimeOptionRow({
   ]
     .filter(Boolean)
     .join(" · ");
+  const actionLabel = hasSelect
+    ? option.id === "save_location"
+      ? t("保存", "Save")
+      : option.id === "teleport"
+        ? t("传送", "Teleport")
+        : t("应用", "Apply")
+    : option.value_apply_mode === "invoke" ? t("执行", "Run") : t("应用", "Apply");
+  const choiceError = hasSelect && hasEditor
+    ? validateValue(draft.trim(), edit?.fromList === true)
+    : "";
+  const choiceHint = () => {
+    if (!hasSelect) return "";
+    if (option.choice_status === "unavailable") {
+      return editableChoice
+        ? t("无法读取列表，仍可手动输入。", "List unavailable. You can still type a value.")
+        : t("无法读取列表，请在原修改器中查看。", "List unavailable. Check the trainer window.");
+    }
+    if (option.choice_status === "partial") {
+      return editableChoice
+        ? t("只读到部分选项，也可手动输入。", "Some options are missing. You can also type a value.")
+        : t("只读到部分选项，请在原修改器中查看完整列表。", "Check the trainer window for the full list.");
+    }
+    if (!choices.length) {
+      return editableChoice
+        ? t("列表为空，请手动输入名称或数值。", "The list is empty. Enter a name or value.")
+        : t("列表为空，暂时没有可选项。", "There are no options to choose from yet.");
+    }
+    return "";
+  };
+  const hint = choiceHint();
   const description =
-    validationError ||
+    (hasSelect ? "" : validationError) ||
     option.action_error ||
     option.value_error ||
     option.error ||
     (option.action_pending
       ? t("正在执行修改器动作…", "Running trainer action…")
       : option.value_pending
-      ? t(
-        `正在写入数值 ${option.desired_value ?? draft}…`,
-        `Writing value ${option.desired_value ?? draft}…`,
-      )
+      ? hasSelect
+        ? t("等待修改器确认…", "Waiting for the trainer…")
+        : t(
+          `正在写入数值 ${option.desired_value ?? draft}…`,
+          `Writing value ${option.desired_value ?? draft}…`,
+        )
       : option.pending
       ? t(
         `等待修改器核心确认${option.desired ? "开启" : "关闭"}…`,
@@ -381,6 +431,10 @@ function RuntimeOptionRow({
           "游戏尚未被修改器检测到",
           "The trainer has not detected the game yet",
         )
+        : hasSelect && !hasValue
+          ? option.value
+            ? t(`只读 · ${option.value}`, `Read only · ${option.value}`)
+            : t("此项暂不支持写入", "This option is currently read only")
         : option.value !== undefined && !hasValue
           ? t(
             `当前值：${option.value}（当前 bridge 只读）`,
@@ -390,8 +444,24 @@ function RuntimeOptionRow({
           ? t("当前状态不可用", "Current status unavailable")
           : "");
 
+  const dropdown = canChoose && (
+    <Dropdown
+      focusable
+      rgOptions={choices.map((value) => ({ data: value, label: value }))}
+      selectedOption={choices.includes(draft) ? draft : undefined}
+      strDefaultLabel={t("选择已有值", "Choose a value")}
+      menuLabel={label}
+      disabled={rowDisabled}
+      onChange={({ data }) => {
+        if (rowDisabled || submitting.current || typeof data !== "string" || !choices.includes(data)) return;
+        updateEdit({ value: data, fromList: true });
+      }}
+    />
+  );
+
   return (
     <Focusable
+      flow-children="vertical"
       onFocusCapture={() => setFocused(true)}
       onBlurCapture={(event) => {
         const next = event.relatedTarget as Node | null;
@@ -430,79 +500,72 @@ function RuntimeOptionRow({
       )}
 
       {(hasValue || hasSelect) && (
-        <div style={{ marginTop: hasToggle ? "6px" : 0 }}>
+        <div style={{ marginTop: hasToggle ? "6px" : 0, minWidth: 0, overflowWrap: "anywhere" }}>
           {!hasToggle && (
             <div style={{ fontSize: "14px", fontWeight: 600, marginBottom: "6px" }}>
               {labelNode}
             </div>
           )}
-          <div
-            style={{
-              alignItems: "end",
-              display: "grid",
-              gap: "7px",
-              gridTemplateColumns: "minmax(0, 1fr) auto",
-            }}
-          >
-            <div style={{ display: "flex", flexDirection: "column", gap: "7px", minWidth: 0 }}>
-              {hasSelect && (
-                <Dropdown
-                  rgOptions={choices.map((value) => ({ data: value, label: value }))}
-                  selectedOption={choices.includes(draft) ? draft : undefined}
-                  strDefaultLabel={t("选择已有值", "Select an existing value")}
-                  menuLabel={label}
-                  disabled={rowDisabled || !hasValue || choices.length === 0}
-                  onChange={({ data }) => {
-                    if (typeof data !== "string") return;
-                    setDraft(data);
-                    setDirty(true);
-                    setValidationError("");
-                  }}
-                />
-              )}
-              {(!hasSelect || editableChoice) && (
-                <TextField
-                  label={hasSelect
-                    ? t("输入值", "Value")
-                    : hasToggle ? t("数值", "Value") : undefined}
-                  description={rangeDescription || undefined}
-                  value={draft}
-                  mustBeNumeric={valueIsNumeric}
-                  rangeMin={option.minimum}
-                  rangeMax={option.maximum}
-                  disabled={rowDisabled || !hasValue}
-                  inputMode={valueIsNumeric ? "decimal" : "text"}
-                  onChange={(event) => {
-                    setDraft(event.currentTarget.value);
-                    setDirty(true);
-                    setValidationError("");
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      submitValue();
-                    }
-                  }}
-                />
-              )}
-            </div>
-            <DialogButton
-              disabled={
-                rowDisabled ||
-                !hasValue ||
-                (hasSelect && !editableChoice && !choices.includes(draft)) ||
-                (!dirty && option.value_apply_mode !== "invoke")
-              }
-              onClick={submitValue}
-              style={{ minWidth: "68px" }}
+          {editableChoice && dropdown && (
+            <div style={{ marginBottom: "6px", minWidth: 0 }}>{dropdown}</div>
+          )}
+          {hasEditor && (
+            <Focusable
+              flow-children="horizontal"
+              style={{
+                alignItems: "end",
+                display: "grid",
+                gap: "7px",
+                gridTemplateColumns: "minmax(0, 1fr) auto",
+              }}
             >
-              {hasSelect ? t("应用", "Apply") : option.value_apply_mode === "invoke"
-                ? t("执行", "Run")
-                : t("应用", "Apply")}
-            </DialogButton>
-          </div>
-          {hasSelect && !editableChoice && choices.length === 0 && (
-            <SmallNote>{t("暂无已保存的位置，请先保存一个位置。", "Save a location before teleporting.")}</SmallNote>
+              <div style={{ minWidth: 0 }}>
+                {hasSelect && !editableChoice ? dropdown : (
+                  <TextField
+                    label={hasSelect
+                      ? t("名称或数值", "Name or value")
+                      : hasToggle ? t("数值", "Value") : undefined}
+                    description={rangeDescription || undefined}
+                    value={draft}
+                    mustBeNumeric={valueIsNumeric}
+                    rangeMin={option.minimum}
+                    rangeMax={option.maximum}
+                    disabled={rowDisabled}
+                    inputMode={valueIsNumeric ? "decimal" : "text"}
+                    onCompositionStart={() => { composing.current = true; }}
+                    onCompositionEnd={() => { composing.current = false; }}
+                    onBlur={() => { composing.current = false; }}
+                    onChange={(event) => {
+                      if (rowDisabled || submitting.current) return;
+                      updateEdit({ value: event.currentTarget.value, fromList: false });
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter" || composing.current ||
+                          event.nativeEvent?.isComposing || event.keyCode === 229) return;
+                      event.preventDefault();
+                      event.stopPropagation?.();
+                      // For a combo, finishing keyboard input must never invoke the action.
+                      if (!hasSelect && !event.repeat) void submitValue();
+                    }}
+                  />
+                )}
+              </div>
+              <DialogButton
+                disabled={
+                  rowDisabled || Boolean(choiceError) ||
+                  (draft === (option.value ?? "") && option.value_apply_mode !== "invoke")
+                }
+                onClick={submitValue}
+                onOKActionDescription={actionLabel}
+                style={{ minWidth: "60px", width: "auto", padding: "0 8px" }}
+              >
+                {actionLabel}
+              </DialogButton>
+            </Focusable>
+          )}
+          {hint && <SmallNote>{hint}</SmallNote>}
+          {!description && choiceError && (draft.trim() || !hint) && (
+            <SmallNote>{choiceError}</SmallNote>
           )}
           {!description && option.value_apply_mode === "stage_then_toggle" && (
             <SmallNote>
@@ -656,6 +719,9 @@ function markAutomaticDownloadHandled(key: string): void {
   shared.__trainerDeckAutomaticDownloadHandledV1 = handled;
 }
 
+// A full-page library transaction may outlive the quick-access panel.
+const restartNeeded = new Map<number, string>();
+
 function Content({ libraryPage = false }: { libraryPage?: boolean }) {
   const initialRunningAppId = useRef(currentRunningAppId()).current;
   const [settings, setSettings] =
@@ -685,6 +751,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
   const [needsRestart, setNeedsRestart] = useState(false);
   const [runtime, setRuntime] = useState<TrainerRuntimeSnapshot | null>(null);
   const [runtimeRequest, setRuntimeRequest] = useState<string | null>(null);
+  const runtimeOperation = useRef<symbol | null>(null);
   const lastAutomaticAdd = useRef("");
   const searchRequest = useRef(0);
   const searchAbort = useRef<AbortController | null>(null);
@@ -721,7 +788,9 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
 
   const acceptRuntimeSnapshot = useCallback(
     (snapshot: TrainerRuntimeSnapshot) => {
+      if (snapshot.app_id !== selectedAppIdRef.current) return;
       setRuntime((current) =>
+        selectedAppIdRef.current !== snapshot.app_id ? current :
         current &&
         current.app_id === snapshot.app_id &&
         (current.epoch > snapshot.epoch ||
@@ -880,8 +949,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           Number(right.compatible_app_ids?.includes(currentAppId) ?? false) -
           Number(left.compatible_app_ids?.includes(currentAppId) ?? false),
       );
-      const visibleItems =
-        mode === "automatic" ? sortedItems.slice(0, 1) : sortedItems;
+      const visibleItems = sortedItems;
       setResultMode(mode);
       setResults(visibleItems);
       const resolvedNames = searchQueries
@@ -919,7 +987,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
             ),
         );
       }
-      return mode === "automatic" ? sortedItems : visibleItems;
+      return visibleItems;
     } catch (error) {
       if (controller.signal.aborted) {
         if (timedOut && searchRequest.current === request) {
@@ -1009,6 +1077,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     }
     const applyRunningApp = (appId: number) => {
       const previousAppId = observedAppId;
+      if (previousAppId !== appId) restartNeeded.delete(previousAppId);
       observedAppId = appId;
       setRunningAppId(appId);
       setSelectedAppId((selected) =>
@@ -1079,6 +1148,8 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     automaticAddInFlight.current = null;
     automaticDownloadHandled.current = null;
     automaticAddManuallySuppressed.current = false;
+    runtimeOperation.current = null;
+    setRuntimeRequest(null);
     bindingRequest.current += 1;
     searchAbort.current?.abort();
     searchAbort.current = null;
@@ -1119,14 +1190,10 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         };
         setTarget(updated);
         setQuery((current) => current.trim() || updated.name);
-        setNeedsRestart(false);
       })
-      .catch((error: unknown) =>
-        notify(
-          t("读取 Steam 游戏信息失败", "Could not read Steam game information"),
-          errorText(error),
-        ),
-      );
+      .catch((error: unknown) => {
+        if (alive) notify(t("读取 Steam 游戏信息失败", "Could not read Steam game information"), errorText(error));
+      });
     return () => {
       alive = false;
     };
@@ -1161,6 +1228,8 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           ) {
             bindingRef.current = savedBinding;
             setBinding(savedBinding);
+            setNeedsRestart(Boolean(savedBinding?.bound_at && currentRunningAppId() === appId &&
+              restartNeeded.get(appId) === savedBinding.bound_at));
             setBindingReady(true);
           }
         })
@@ -1249,7 +1318,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     let alive = true;
     let pollTimer: number | undefined;
     const appId = selectedAppId;
-    if (libraryPage || appId <= 0 || !binding) {
+    if (libraryPage || appId <= 0 || !binding || binding.pending_confirmation || binding.app_id !== appId) {
       setRuntime(null);
       return () => {
         alive = false;
@@ -1266,15 +1335,23 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       receiveSnapshot,
     );
 
-    const refresh = () => {
-      void getTrainerRuntime(appId)
-        .then(receiveSnapshot)
-        .catch((error: unknown) =>
-          notify(
-            t("读取修改器面板失败", "Could not read the trainer panel"),
-            errorText(error),
-          ),
-        );
+    let refreshing = false;
+    let reported = false;
+    const refresh = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        receiveSnapshot(await withTimeout(getTrainerRuntime(appId), 8000,
+          t("读取修改器面板超时", "Trainer panel timed out")));
+        reported = false;
+      } catch (error) {
+        if (alive && !reported) {
+          reported = true;
+          notify(t("读取修改器面板失败", "Could not read the trainer panel"), errorText(error));
+        }
+      } finally {
+        refreshing = false;
+      }
     };
     refresh();
     pollTimer = window.setInterval(refresh, 3000);
@@ -1371,6 +1448,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     installInFlight.current = operationToken;
     setBusy(`install:${entry.id}`);
 
+    let pending: InstalledTrainer | null = null;
     const automaticStopped = (message?: string): false => {
       if (message) {
         appendWarning(message);
@@ -1567,7 +1645,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       );
       // bindTrainer first records the recovery data. Once this transaction
       // starts, finish the guarded Steam write even if the menu closes.
-      const saved = await bindTrainer(
+      pending = await bindTrainer(
         operationAppId,
         installed.id,
         managedLaunchExecutable,
@@ -1578,13 +1656,17 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         latestShortcutExe || operationShortcutExe,
         latestDetails.launchOptionsField,
         installed.folder,
+        true,
       );
       await writeLaunchOptionsSafely(latestDetails, launchOptions);
-      bindingRef.current = saved;
+      const saved = await confirmTrainerBinding(operationAppId, installed.id, pending.bound_at ?? "");
+      pending = null;
+      if (operationRunning && saved.bound_at) restartNeeded.set(operationAppId, saved.bound_at);
       if (selectedAppIdRef.current === operationAppId) {
+        bindingRequest.current += 1;
+        bindingRef.current = saved;
         setBinding(saved);
         setBindingReady(true);
-        acceptRuntimeSnapshot(await getTrainerRuntime(operationAppId));
         setNeedsRestart(operationRunning);
       }
       notify(
@@ -1610,7 +1692,14 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       );
       return true;
     } catch (error) {
+      if (pending && selectedAppIdRef.current === operationAppId) {
+        bindingRequest.current += 1;
+        bindingRef.current = pending;
+        setBinding(pending);
+        setBindingReady(true);
+      }
       notify(
+        pending ? t("已保存恢复记录，启动项待核对", "Recovery saved. Check launch options") :
         automatic
           ? t("自动添加失败", "Automatic setup failed")
           : installation
@@ -1629,7 +1718,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       releaseSharedInstallLock(operationToken);
       setLibraryRefreshKey((value) => value + 1);
     }
-  }, [acceptRuntimeSnapshot, appendWarning]);
+  }, [appendWarning]);
 
   useEffect(() => {
     // The settings library is a manual management page. Opening it must not
@@ -1885,17 +1974,46 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
     }
   };
 
+  const recheckBinding = async () => {
+    if (!binding?.pending_confirmation || !target || binding.app_id !== target.appId) return;
+    const appId = target.appId;
+    setBusy("recheck");
+    try {
+      const details = await readAppDetails(appId);
+      if (selectedAppIdRef.current !== appId || details.appId !== appId ||
+          details.targetType !== binding.target_type || details.launchOptionsField !== binding.launch_options_field ||
+          (details.targetType === "shortcut" && details.shortcutExe?.trim() !== binding.shortcut_exe?.trim()) ||
+          !binding.applied_launch_options || details.launchOptions !== binding.applied_launch_options) {
+        throw new Error(t("Steam 当前设置与记录不同。请先从故障恢复核对启动项，未覆盖任何设置。",
+          "Steam settings differ. Check Recovery. Nothing was overwritten."));
+      }
+      const confirmed = await confirmTrainerBinding(appId, binding.id, binding.bound_at ?? "");
+      if (appId === selectedAppIdRef.current) {
+        bindingRef.current = confirmed;
+        setBinding(confirmed);
+        setNeedsRestart(target.running);
+        if (target.running && confirmed.bound_at) restartNeeded.set(appId, confirmed.bound_at);
+      }
+      setLibraryRefreshKey((value) => value + 1);
+      notify(t("已核对启动项", "Launch options confirmed"), confirmed.title);
+    } catch (error) {
+      notify(t("暂未确认绑定", "Binding not confirmed"), errorText(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const prepareCurrentBridge = async () => {
     if (!target || target.appId !== selectedAppId || !binding) {
       return;
     }
     const operationAppId = target.appId;
+    let pending: InstalledTrainer | null = null;
     setBusy("prepare-bridge");
     try {
       const bridge = await prepareTrainerBridge(operationAppId, binding.id, binding.folder);
       if (!bridge.supported) {
         notify(t("同步组件不可用", "Synchronization unavailable"), bridge.reason);
-        acceptRuntimeSnapshot(await getTrainerRuntime(operationAppId));
         return;
       }
       const latestDetails = await readAppDetails(operationAppId);
@@ -1914,7 +2032,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           "The target game changed, so updating launch options was stopped.",
         ));
       }
-      const refreshedBinding = await bindTrainer(
+      pending = await bindTrainer(
         operationAppId,
         binding.id,
         bridge.launch_executable,
@@ -1925,14 +2043,14 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         latestDetails.shortcutExe ?? "",
         latestDetails.launchOptionsField,
         binding.folder,
+        true,
       );
-      await writeLaunchOptionsSafely(
-        latestDetails,
-        launchOptions,
-      );
+      await writeLaunchOptionsSafely(latestDetails, launchOptions);
+      const refreshedBinding = await confirmTrainerBinding(operationAppId, binding.id, pending.bound_at ?? "");
+      pending = null;
+      if (target.running && refreshedBinding.bound_at) restartNeeded.set(operationAppId, refreshedBinding.bound_at);
       if (selectedAppIdRef.current === operationAppId) {
         setBinding(refreshedBinding);
-        acceptRuntimeSnapshot(await getTrainerRuntime(operationAppId));
         setNeedsRestart(target.running);
       }
       notify(
@@ -1948,8 +2066,9 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           ),
       );
     } catch (error) {
+      if (pending && selectedAppIdRef.current === operationAppId) setBinding(pending);
       notify(
-        t("准备同步组件失败", "Could not prepare synchronization"),
+        pending ? t("启动项待核对", "Check launch options") : t("准备同步组件失败", "Could not prepare synchronization"),
         errorText(error),
       );
     } finally {
@@ -1965,10 +2084,13 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       !target ||
       target.appId !== selectedAppId ||
       !runtime ||
-      runtime.app_id !== target.appId
+      runtime.app_id !== target.appId ||
+      runtimeOperation.current !== null
     ) {
-      return;
+      return false;
     }
+    const ticket = Symbol();
+    runtimeOperation.current = ticket;
     const operationAppId = target.appId;
     const inputRecoveryOperation =
       settingsRef.current.restore_input_on_qam_close
@@ -1984,24 +2106,30 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         desired,
         runtime.revision,
       );
+      if (runtimeOperation.current !== ticket || snapshot.session_id !== runtime.session_id ||
+          snapshot.app_id !== selectedAppIdRef.current) return false;
       acceptRuntimeSnapshot(snapshot);
       operationSucceeded = true;
+      return true;
     } catch (error) {
+      if (runtimeOperation.current !== ticket) return false;
       notify(t("修改器操作失败", "Trainer operation failed"), errorText(error));
       try {
         acceptRuntimeSnapshot(await getTrainerRuntime(operationAppId));
       } catch {
         // The event/polling path will retry without inventing a local state.
       }
+      return false;
     } finally {
       const request = qamInputRecoveryController.finishOperation(
         inputRecoveryOperation,
         operationSucceeded,
       );
-      if (request) {
-        requestInputRecoveryTransition(request);
+      if (runtimeOperation.current === ticket) {
+        if (request) requestInputRecoveryTransition(request);
+        runtimeOperation.current = null;
+        setRuntimeRequest(null);
       }
-      setRuntimeRequest(null);
     }
   };
 
@@ -2013,10 +2141,13 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       !target ||
       target.appId !== selectedAppId ||
       !runtime ||
-      runtime.app_id !== target.appId
+      runtime.app_id !== target.appId ||
+      runtimeOperation.current !== null
     ) {
-      return;
+      return false;
     }
+    const ticket = Symbol();
+    runtimeOperation.current = ticket;
     const operationAppId = target.appId;
     const inputRecoveryOperation =
       settingsRef.current.restore_input_on_qam_close
@@ -2033,9 +2164,13 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         option.value ?? "",
         runtime.revision,
       );
+      if (runtimeOperation.current !== ticket || snapshot.session_id !== runtime.session_id ||
+          snapshot.app_id !== selectedAppIdRef.current) return false;
       acceptRuntimeSnapshot(snapshot);
       operationSucceeded = true;
+      return true;
     } catch (error) {
+      if (runtimeOperation.current !== ticket) return false;
       notify(
         t("写入修改器数值失败", "Could not write trainer value"),
         errorText(error),
@@ -2045,15 +2180,17 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       } catch {
         // The event/polling path will retry without inventing a local value.
       }
+      return false;
     } finally {
       const request = qamInputRecoveryController.finishOperation(
         inputRecoveryOperation,
         operationSucceeded,
       );
-      if (request) {
-        requestInputRecoveryTransition(request);
+      if (runtimeOperation.current === ticket) {
+        if (request) requestInputRecoveryTransition(request);
+        runtimeOperation.current = null;
+        setRuntimeRequest(null);
       }
-      setRuntimeRequest(null);
     }
   };
 
@@ -2062,10 +2199,13 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       !target ||
       target.appId !== selectedAppId ||
       !runtime ||
-      runtime.app_id !== target.appId
+      runtime.app_id !== target.appId ||
+      runtimeOperation.current !== null
     ) {
-      return;
+      return false;
     }
+    const ticket = Symbol();
+    runtimeOperation.current = ticket;
     const operationAppId = target.appId;
     const inputRecoveryOperation =
       settingsRef.current.restore_input_on_qam_close
@@ -2080,9 +2220,13 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         option.id,
         runtime.revision,
       );
+      if (runtimeOperation.current !== ticket || snapshot.session_id !== runtime.session_id ||
+          snapshot.app_id !== selectedAppIdRef.current) return false;
       acceptRuntimeSnapshot(snapshot);
       operationSucceeded = true;
+      return true;
     } catch (error) {
+      if (runtimeOperation.current !== ticket) return false;
       notify(
         t("执行修改器动作失败", "Trainer action failed"),
         errorText(error),
@@ -2092,15 +2236,17 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
       } catch {
         // The event/polling path will retry without inventing local success.
       }
+      return false;
     } finally {
       const request = qamInputRecoveryController.finishOperation(
         inputRecoveryOperation,
         operationSucceeded,
       );
-      if (request) {
-        requestInputRecoveryTransition(request);
+      if (runtimeOperation.current === ticket) {
+        if (request) requestInputRecoveryTransition(request);
+        runtimeOperation.current = null;
+        setRuntimeRequest(null);
       }
-      setRuntimeRequest(null);
     }
   };
 
@@ -2133,8 +2279,13 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
         target_type: binding.target_type ?? null,
         shortcut_exe: binding.shortcut_exe || "",
       });
-      setBinding(null);
-      bindingRef.current = null;
+      restartNeeded.delete(operationAppId);
+      if (selectedAppIdRef.current === operationAppId) {
+        automaticAddManuallySuppressed.current = true;
+        setBinding(null);
+        bindingRef.current = null;
+        setRuntime(null);
+      }
       setLibraryRefreshKey((value) => value + 1);
       notify(
         t("已解除绑定", "Trainer unbound"),
@@ -2353,10 +2504,10 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
           const matchLabel = exactAppMatch
             ? target?.targetType === "shortcut"
               ? t(
-                "已确认当前非 Steam 快捷方式",
-                "Verified for the current Non-Steam shortcut",
+                "非 Steam 快捷方式名称匹配",
+                "Non-Steam shortcut name match",
               )
-              : t("已确认当前 Steam 游戏", "Verified for the current Steam game")
+              : t("游戏名称匹配，版本待核对", "Game title match. Check version")
             : automaticShortcutBinding
               ? t(
                 `自动搜索结果；选择后将绑定当前非 Steam 快捷方式 ${target?.name}`,
@@ -2382,7 +2533,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                 <SmallNote>
                   {`${entry.provider}${entry.version
                     ? ` · ${entry.version}`
-                    : t(" · 最新版", " · Latest")} · ${matchLabel}`}
+                    : t(" · 版本待核对", " · Check version")} · ${matchLabel}`}
                 </SmallNote>
               </div>
               <ButtonItem
@@ -2418,10 +2569,10 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
                               "Download and Bind Current Steam Game",
                             )
                           : t(
-                            "下载最新版并绑定当前目标",
-                            "Download Latest and Bind Current Target",
+                            "下载并绑定当前目标",
+                            "Download and Bind Current Target",
                           )
-                        : t("仅下载最新版", "Download Latest Only")}
+                        : t("仅下载", "Download Only")}
               </ButtonItem>
             </PanelSectionRow>
           );
@@ -2434,15 +2585,18 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
             <div>
               <div style={{ fontWeight: 600 }}>{binding.title}</div>
               <SmallNote>
-                {needsRestart
+                {binding.pending_confirmation
+                  ? t("Steam 启动项尚未确认。请重新核对，或到故障恢复检查原设置。",
+                      "Steam launch options are unconfirmed. Check them again or open Recovery.")
+                  : needsRestart
                   ? t(
                     "本次游戏启动时尚未加载修改器，请重启游戏。",
                     "The trainer was not loaded for this game session. Restart the game.",
                   )
                   : runtimeUpgradeRequired
                     ? t(
-                      `${nativeTrainerWindowAvailable ? "原生修改器窗口保持可用；" : ""}当前仍在运行旧版同步组件${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""}；升级并重启游戏后，可连续操作多个项目。`,
-                      `${nativeTrainerWindowAvailable ? "The native trainer window remains available; " : ""}an older synchronization component${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""} is still running. Upgrade and restart the game to operate multiple options continuously.`,
+                      `${nativeTrainerWindowAvailable ? "原生修改器窗口保持可用；" : ""}当前仍在运行旧版同步组件${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""}；请升级同步组件并重启游戏，以支持可编辑下拉框。`,
+                      `${nativeTrainerWindowAvailable ? "The native trainer window remains available; " : ""}an older synchronization component${runtime?.bridge_version ? ` ${runtime.bridge_version}` : ""} is still running. Upgrade and restart the game to use editable dropdowns.`,
                     )
                   : runtime?.connected && runtime.game_available
                     ? nativeTrainerWindowAvailable
@@ -2483,7 +2637,13 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
               </SmallNote>
             </div>
           </PanelSectionRow>
-          {(!runtime?.connected || runtimeUpgradeRequired) && (
+          {binding.pending_confirmation ? (
+            <PanelSectionRow>
+              <ButtonItem layout="below" disabled={disabled} onClick={() => void recheckBinding()}>
+                {t("重新核对启动项", "Recheck Launch Options")}
+              </ButtonItem>
+            </PanelSectionRow>
+          ) : (!runtime?.connected || runtimeUpgradeRequired) && (
             <PanelSectionRow>
               <ButtonItem
                 layout="below"
@@ -2509,16 +2669,17 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
               runtime={runtime}
               renderOption={(option) => (
                 <RuntimeOptionRow
+                  key={`${runtime.session_id}:${option.id}`}
                   option={option}
                   connected={runtime.connected === true}
                   disabled={
-                    disabled || needsRestart || runtimeUpgradeRequired ||
+                    disabled || needsRestart || binding.pending_confirmation === true || runtimeUpgradeRequired ||
                     runtimeRequest !== null || !runtime.connected ||
                     runtime.game_available !== true
                   }
                   gameAvailable={runtime.game_available === true}
                   onToggle={(desired) => void changeRuntimeOption(option, desired)}
-                  onValue={(value) => void changeRuntimeValue(option, value)}
+                  onValue={(value) => changeRuntimeValue(option, value)}
                   onAction={() => void invokeRuntimeAction(option)}
                 />
               )}

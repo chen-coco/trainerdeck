@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 
-PLUGIN_VERSION = "0.8.5"
+PLUGIN_VERSION = "0.8.6"
 SCHEMA_VERSION = 3
 SETTINGS_FILENAME = "settings.json"
 BINDINGS_FILENAME = "bindings.json"
@@ -59,6 +59,22 @@ _SSL_CONTEXT: ssl.SSLContext | None = None
 
 class TrainerDeckError(RuntimeError):
     """A user-facing backend failure."""
+
+
+class _InstallationIndex:
+    """One scan per request, preserving the newest-first fallback for old IDs."""
+
+    def __init__(self, installations: list[dict[str, Any]]) -> None:
+        self._entries: dict[tuple[str, str], dict[str, Any]] = {}
+        for installation in installations:
+            identity = installation["id"]
+            folder = str(Path(installation["folder"]).resolve())
+            self._entries.setdefault((identity, folder), installation)
+            self._entries.setdefault((identity, ""), installation)
+
+    def find(self, identity: str, folder: str = "") -> dict[str, Any] | None:
+        key = str(Path(folder).resolve()) if folder else ""
+        return self._entries.get((identity, key))
 
 
 def _atomic_write_json(path: Path, value: Any) -> None:
@@ -503,6 +519,7 @@ class TrainerDeckCore:
         self.user_name = user_name
         self.settings_path = self.settings_dir / SETTINGS_FILENAME
         self.bindings_path = self.settings_dir / BINDINGS_FILENAME
+        self.bindings_backup_path = self.settings_dir / (BINDINGS_FILENAME + ".bak")
         self.favorites_path = self.settings_dir / FAVORITES_FILENAME
         self.settings_dir.mkdir(parents=True, exist_ok=True)
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -1129,11 +1146,6 @@ class TrainerDeckCore:
                 ),
                 fallback="latest",
             )
-            game_dir.mkdir(parents=True, exist_ok=True)
-            target = self._next_available(game_dir / version_name)
-            staging = target.with_name(f".{target.name}.{os.getpid()}.staging")
-            shutil.copytree(extract_root, staging)
-
             installation_id = _stable_id(
                 sha256,
                 str(entry.get("game_name") or ""),
@@ -1157,8 +1169,16 @@ class TrainerDeckCore:
                 "executable_relative": relative_executable.as_posix(),
                 "installed_at": datetime.now(timezone.utc).isoformat(),
             }
-            _atomic_write_json(staging / METADATA_FILENAME, metadata)
-            os.replace(staging, target)
+            # Copy off the state lock. Readers must never see a staging folder
+            # as the live installation, even when two downloads finish together.
+            game_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".", suffix=".staging", dir=game_dir) as scratch:
+                staging = Path(scratch) / "payload"
+                shutil.copytree(extract_root, staging)
+                _atomic_write_json(staging / METADATA_FILENAME, metadata)
+                with _CORE_STATE_LOCK:
+                    target = self._next_available(game_dir / version_name)
+                    os.replace(staging, target)
 
         return self._installation_record(target, metadata)
 
@@ -1189,6 +1209,7 @@ class TrainerDeckCore:
         record["executable"] = str(executable)
         return record
 
+    @_serialized_state
     def list_installed(self) -> list[dict[str, Any]]:
         settings = self.get_settings()
         root = self._validated_trainer_root(settings["trainer_root"])
@@ -1196,8 +1217,17 @@ class TrainerDeckCore:
             return []
         records: list[dict[str, Any]] = []
         for metadata_path in root.rglob(METADATA_FILENAME):
+            if any(
+                name.startswith(".") and name.endswith(".staging")
+                for name in metadata_path.relative_to(root).parts
+            ):
+                continue
             metadata = _read_json(metadata_path, {})
-            if not isinstance(metadata, dict) or not metadata.get("id"):
+            if (
+                not isinstance(metadata, dict)
+                or not isinstance(metadata.get("id"), str)
+                or not metadata["id"]
+            ):
                 continue
             record = self._installation_record(metadata_path.parent, metadata)
             if Path(record["executable"]).is_file():
@@ -1407,15 +1437,64 @@ class TrainerDeckCore:
 
     def _strict_bindings(self) -> dict[str, Any]:
         """Never turn unreadable recovery data into an empty writable state."""
+        def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError("duplicate binding field")
+            return fields
+
         try:
-            if not self.bindings_path.exists():
+            try:
+                source = self.bindings_path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                if self.bindings_path.is_symlink():
+                    raise
                 return {}
-            bindings = json.loads(self.bindings_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            raise TrainerDeckError("无法确认绑定状态，请修复绑定记录后重试") from error
-        if not isinstance(bindings, dict):
-            raise TrainerDeckError("无法确认绑定状态，请修复绑定记录后重试")
+            bindings = json.loads(source, object_pairs_hook=unique_fields)
+            if not isinstance(bindings, dict):
+                raise ValueError("invalid bindings object")
+            for key, record in bindings.items():
+                if not isinstance(record, dict):
+                    raise ValueError("invalid binding")
+                self._binding_snapshot(key, record)
+                identity = record.get("installation_id") or record.get("id")
+                if not isinstance(identity, str) or not identity.strip() or "\0" in identity:
+                    raise ValueError("invalid installation ID")
+                for field in ("active", "launch_options_restored", "pending_confirmation"):
+                    if field in record and type(record[field]) is not bool:
+                        raise ValueError(field)
+                for field in (
+                    "original_launch_options", "applied_launch_options", "installation_folder",
+                    "managed_launch_executable", "bound_at", "shortcut_exe",
+                    "target_type", "launch_options_field",
+                ):
+                    value = record.get(field)
+                    if value is not None and (not isinstance(value, str) or "\0" in value):
+                        raise ValueError(field)
+                paths = record.get("candidate_launch_executables", [])
+                if not isinstance(paths, list) or any(
+                    not isinstance(path, str) or "\0" in path for path in paths
+                ):
+                    raise ValueError("invalid launch paths")
+                if record.get("pending_confirmation") and (
+                    record.get("active") is False
+                    or not record.get("bound_at")
+                    or record.get("original_launch_options") is None
+                    or not record.get("applied_launch_options")
+                ):
+                    raise ValueError("incomplete pending binding")
+        except (OSError, ValueError, RecursionError, TrainerDeckError) as error:
+            raise TrainerDeckError(
+                "无法确认绑定状态，已停止操作。请检查 bindings.json 及备份 bindings.json.bak"
+            ) from error
         return bindings
+
+    def _save_bindings(self, previous: dict[str, Any], updated: dict[str, Any]) -> None:
+        """Keep the previous verified recovery data, including on the first bind."""
+        if self._strict_bindings() != previous:
+            raise TrainerDeckError("绑定记录已变化，请刷新后重试")
+        _atomic_write_json(self.bindings_backup_path, previous or updated)
+        _atomic_write_json(self.bindings_path, updated)
 
     @staticmethod
     def _binding_snapshot(app_id: str, binding: dict[str, Any]) -> dict[str, Any]:
@@ -1551,7 +1630,7 @@ class TrainerDeckCore:
                     return True
                 if references:
                     remaining = {key: value for key, value in bindings.items() if key not in references}
-                    _atomic_write_json(self.bindings_path, remaining)
+                    self._save_bindings(bindings, remaining)
                 return True
             if not stat.S_ISDIR(target_information.st_mode):
                 raise TrainerDeckError("安装目录不是有效的受管目录")
@@ -1633,8 +1712,8 @@ class TrainerDeckCore:
             if references:
                 remaining = {key: value for key, value in bindings.items() if key not in references}
                 try:
-                    _atomic_write_json(self.bindings_path, remaining)
-                except OSError as error:
+                    self._save_bindings(bindings, remaining)
+                except (OSError, TrainerDeckError) as error:
                     # Never release binding ownership before deletion succeeds.
                     # An unsuccessful persistence leaves the old recovery data
                     # intact; it can still be explicitly forgotten afterwards.
@@ -1644,10 +1723,6 @@ class TrainerDeckCore:
         except (OSError, ValueError) as error:
             raise TrainerDeckError(f"无法安全清理这个修改器：{error}") from error
         return True
-
-    def _bindings(self) -> dict[str, Any]:
-        value = _read_json(self.bindings_path, {})
-        return value if isinstance(value, dict) else {}
 
     @_serialized_state
     def bind_trainer(
@@ -1662,13 +1737,27 @@ class TrainerDeckCore:
         shortcut_exe: str = "",
         launch_options_field: str = "",
         installation_folder: str = "",
+        pending_confirmation: bool = False,
     ) -> dict[str, Any]:
         try:
             numeric_app_id = int(app_id)
         except (TypeError, ValueError) as error:
             raise TrainerDeckError("Steam AppID 无效") from error
-        if numeric_app_id <= 0:
+        if not 0 < numeric_app_id < 2 ** 32 or isinstance(app_id, bool):
             raise TrainerDeckError("Steam AppID 无效")
+        if type(pending_confirmation) is not bool:
+            raise TrainerDeckError("启动项确认状态无效")
+        if any(
+            isinstance(item, str) and "\0" in item
+            for item in (installation_id, original_launch_options, applied_launch_options)
+        ):
+            raise TrainerDeckError("绑定参数包含无效字符")
+        if pending_confirmation and (
+            not isinstance(original_launch_options, str)
+            or not isinstance(applied_launch_options, str)
+            or not applied_launch_options.strip()
+        ):
+            raise TrainerDeckError("待确认绑定缺少启动项备份或目标启动项")
         normalized_target_type = str(target_type or "").strip().casefold()
         if normalized_target_type and normalized_target_type not in {
             "steam",
@@ -1705,12 +1794,13 @@ class TrainerDeckCore:
         }
         if managed_path not in allowed_paths or not managed_path.is_file():
             raise TrainerDeckError("绑定的修改器启动路径无效")
-        bindings = self._bindings()
+        bindings = self._strict_bindings()
         key = str(numeric_app_id)
         wanted_installation_id = str(installation["id"])
         wanted_folder_key = os.path.normcase(
             os.path.normpath(str(folder.resolve()))
         )
+        legacy_index = None
         for raw_app_id, raw_binding in bindings.items():
             if raw_app_id == key or not isinstance(raw_binding, dict):
                 continue
@@ -1725,12 +1815,9 @@ class TrainerDeckCore:
                 raw_binding.get("installation_folder") or ""
             ).strip()
             if not bound_folder_value and bound_installation_id:
-                try:
-                    bound_installation = self.get_installation(
-                        bound_installation_id
-                    )
-                except TrainerDeckError:
-                    bound_installation = None
+                if legacy_index is None:
+                    legacy_index = _InstallationIndex(self.list_installed())
+                bound_installation = legacy_index.find(bound_installation_id)
                 if bound_installation is not None:
                     bound_folder_value = str(
                         bound_installation.get("folder") or ""
@@ -1799,6 +1886,8 @@ class TrainerDeckCore:
             for path in previous_candidates
             if isinstance(path, str) and path
         }
+        if previous_active and previous.get("managed_launch_executable"):
+            candidate_paths.add(previous["managed_launch_executable"])
         candidate_paths.add(str(managed_path))
         record = {
             "installation_id": installation["id"],
@@ -1812,9 +1901,16 @@ class TrainerDeckCore:
             "shortcut_exe": normalized_shortcut_exe,
             "bound_at": datetime.now(timezone.utc).isoformat(),
             "active": True,
+            "pending_confirmation": pending_confirmation,
             "launch_options_restored": False,
         }
-        if isinstance(original_launch_options, str):
+        if previous_active and previous.get("pending_confirmation") and isinstance(
+            previous.get("original_launch_options"), str
+        ):
+            # Retrying a write whose result is unknown must not turn the
+            # attempted Steam command into its own recovery baseline.
+            record["original_launch_options"] = previous["original_launch_options"]
+        elif isinstance(original_launch_options, str):
             record["original_launch_options"] = original_launch_options
         elif previous_active and isinstance(
             previous.get("original_launch_options"), str
@@ -1822,223 +1918,133 @@ class TrainerDeckCore:
             record["original_launch_options"] = previous[
                 "original_launch_options"
             ]
-        bindings[key] = record
-        _atomic_write_json(self.bindings_path, bindings)
-        return self.get_binding(numeric_app_id) or {
-            **installation,
-            "app_id": numeric_app_id,
-            "managed_launch_executable": str(managed_path),
+        self._save_bindings(bindings, {**bindings, key: record})
+        return {**installation, **self._binding_record(numeric_app_id, record, installation)}
+
+    @staticmethod
+    def _binding_record(
+        app_id: int, value: dict[str, Any], installation: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Keep launch recovery usable even when the installation is offline."""
+        managed = str(value.get("managed_launch_executable") or "")
+        candidates = {path for path in value.get("candidate_launch_executables", []) if path}
+        if not managed and installation is not None:
+            # Legacy records could target either the trainer or the launcher.
+            launcher = Path(installation["folder"]) / "TrainerDeckBridgeLauncher.exe"
+            executable = Path(installation["executable"])
+            managed = str(launcher if launcher.is_file() else executable)
+            candidates.update((str(launcher.resolve()), str(executable.resolve())))
+        if managed:
+            candidates.add(managed)
+        target_type = str(value.get("target_type") or "").casefold()
+        launch_field = str(value.get("launch_options_field") or "").casefold()
+        return {
+            "app_id": app_id,
+            "installation_id": value.get("installation_id") or value.get("id"),
+            "installation_folder": value.get("installation_folder") or (installation or {}).get("folder") or "",
+            "title": (installation or {}).get("title") or value.get("display_name") or f"Steam App {app_id}",
+            "display_name": str(value.get("display_name") or ""),
+            "managed_launch_executable": managed,
+            "candidate_launch_executables": sorted(candidates),
+            "original_launch_options": value.get("original_launch_options"),
+            "applied_launch_options": str(value.get("applied_launch_options") or ""),
+            "target_type": target_type if target_type in {"steam", "shortcut"} else None,
+            "launch_options_field": launch_field if launch_field in {"app", "shortcut"} else None,
+            "shortcut_exe": str(value.get("shortcut_exe") or ""),
+            "bound_at": str(value.get("bound_at") or ""),
+            "active": value.get("active", True),
+            "pending_confirmation": value.get("pending_confirmation", False),
+            "launch_options_restored": value.get("launch_options_restored", False),
+            "unbound_at": str(value.get("unbound_at") or ""),
         }
 
+    @_serialized_state
     def get_binding(self, app_id: int) -> dict[str, Any] | None:
         try:
             key = str(int(app_id))
         except (TypeError, ValueError):
             return None
-        value = self._bindings().get(key)
-        if not isinstance(value, dict):
-            return None
-        if value.get("active", True) is False:
-            return None
-        installation_id = value.get("installation_id") or value.get("id")
-        if not installation_id:
+        value = self._strict_bindings().get(key)
+        if value is None or not value.get("active", True):
             return None
         try:
-            installation_folder = str(value.get("installation_folder") or "")
-            installation = (
-                self.get_installation(str(installation_id), installation_folder)
-                if installation_folder else self.get_installation(str(installation_id))
+            installation = self.get_installation(
+                value.get("installation_id") or value.get("id"),
+                value.get("installation_folder") or "",
             )
         except TrainerDeckError:
             return None
-        managed_value = str(value.get("managed_launch_executable") or "")
-        legacy_missing_managed = not managed_value
-        if legacy_missing_managed:
-            legacy_launcher = (
-                Path(installation["folder"]) / "TrainerDeckBridgeLauncher.exe"
-            )
-            managed_value = str(
-                legacy_launcher
-                if legacy_launcher.is_file()
-                else Path(installation["executable"])
-            )
-        raw_candidates = value.get("candidate_launch_executables", [])
-        if not isinstance(raw_candidates, list):
-            raw_candidates = []
-        candidate_paths = {
-            str(path)
-            for path in raw_candidates
-            if isinstance(path, str) and path
-        }
-        candidate_paths.add(managed_value)
-        if legacy_missing_managed:
-            candidate_paths.add(
-                str(Path(installation["executable"]).resolve())
-            )
-            candidate_paths.add(
-                str(
-                    (
-                        Path(installation["folder"])
-                        / "TrainerDeckBridgeLauncher.exe"
-                    ).resolve()
-                )
-            )
-        original_value = value.get("original_launch_options")
-        return {
-            **installation,
-            "app_id": int(key),
-            "managed_launch_executable": managed_value,
-            "candidate_launch_executables": sorted(candidate_paths),
-            "original_launch_options": (
-                original_value
-                if isinstance(original_value, str)
-                else None
-            ),
-            "applied_launch_options": str(
-                value.get("applied_launch_options") or ""
-            ),
-            "display_name": str(value.get("display_name") or ""),
-            "target_type": (
-                str(value.get("target_type")).casefold()
-                if str(value.get("target_type") or "").casefold()
-                in {"steam", "shortcut"}
-                else None
-            ),
-            "launch_options_field": (
-                str(value.get("launch_options_field")).casefold()
-                if str(value.get("launch_options_field") or "").casefold()
-                in {"app", "shortcut"}
-                else None
-            ),
-            "shortcut_exe": str(value.get("shortcut_exe") or ""),
-            "bound_at": str(value.get("bound_at") or ""),
-            "active": True,
-        }
+        return {**installation, **self._binding_record(int(key), value, installation)}
 
-    def list_binding_records(self) -> list[dict[str, Any]]:
-        """Return recovery metadata without requiring trainer files to exist."""
-        records: list[dict[str, Any]] = []
-        for raw_app_id, raw_value in self._bindings().items():
-            try:
-                app_id = int(raw_app_id)
-            except (TypeError, ValueError):
+    def _indexed_bindings(
+        self, bindings: dict[str, Any], installations: list[dict[str, Any]],
+        *, active_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        index = _InstallationIndex(installations)
+        records = []
+        for key, value in bindings.items():
+            installation = index.find(
+                value.get("installation_id") or value.get("id"),
+                value.get("installation_folder") or "",
+            )
+            if active_only and (installation is None or not value.get("active", True)):
                 continue
-            if app_id <= 0 or not isinstance(raw_value, dict):
-                continue
-
-            installation_id = str(
-                raw_value.get("installation_id") or raw_value.get("id") or ""
-            )
-            installation: dict[str, Any] | None = None
-            if installation_id:
-                try:
-                    installation_folder = str(raw_value.get("installation_folder") or "")
-                    installation = (
-                        self.get_installation(installation_id, installation_folder)
-                        if installation_folder else self.get_installation(installation_id)
-                    )
-                except TrainerDeckError:
-                    installation = None
-
-            managed_value = str(
-                raw_value.get("managed_launch_executable") or ""
-            )
-            legacy_missing_managed = not managed_value
-            if legacy_missing_managed and installation is not None:
-                folder = Path(installation["folder"])
-                legacy_launcher = folder / "TrainerDeckBridgeLauncher.exe"
-                managed_value = str(
-                    legacy_launcher
-                    if legacy_launcher.is_file()
-                    else Path(installation["executable"])
-                )
-
-            raw_candidates = raw_value.get("candidate_launch_executables", [])
-            if not isinstance(raw_candidates, list):
-                raw_candidates = []
-            candidates = {
-                str(path)
-                for path in raw_candidates
-                if isinstance(path, str) and path
-            }
-            if managed_value:
-                candidates.add(managed_value)
-            if legacy_missing_managed and installation is not None:
-                candidates.add(
-                    str(Path(installation["executable"]).resolve())
-                )
-                candidates.add(
-                    str(
-                        (
-                            Path(installation["folder"])
-                            / "TrainerDeckBridgeLauncher.exe"
-                        ).resolve()
-                    )
-                )
-            original_value = raw_value.get("original_launch_options")
-
-            records.append(
-                {
-                    "app_id": app_id,
-                    "installation_id": installation_id,
-                    "installation_folder": str(
-                        raw_value.get("installation_folder")
-                        or (installation or {}).get("folder") or ""
-                    ),
-                    "title": str(
-                        (installation or {}).get("title")
-                        or raw_value.get("display_name")
-                        or f"Steam App {app_id}"
-                    ),
-                    "display_name": str(raw_value.get("display_name") or ""),
-                    "target_type": (
-                        str(raw_value.get("target_type")).casefold()
-                        if str(raw_value.get("target_type") or "").casefold()
-                        in {"steam", "shortcut"}
-                        else None
-                    ),
-                    "launch_options_field": (
-                        str(raw_value.get("launch_options_field")).casefold()
-                        if str(
-                            raw_value.get("launch_options_field") or ""
-                        ).casefold()
-                        in {"app", "shortcut"}
-                        else None
-                    ),
-                    "shortcut_exe": str(raw_value.get("shortcut_exe") or ""),
-                    "managed_launch_executable": managed_value,
-                    "candidate_launch_executables": sorted(candidates),
-                    "original_launch_options": (
-                        original_value
-                        if isinstance(original_value, str)
-                        else None
-                    ),
-                    "applied_launch_options": str(
-                        raw_value.get("applied_launch_options") or ""
-                    ),
-                    "bound_at": str(raw_value.get("bound_at") or ""),
-                    "active": bool(raw_value.get("active", True)),
-                    "launch_options_restored": bool(
-                        raw_value.get("launch_options_restored", False)
-                    ),
-                    "unbound_at": str(raw_value.get("unbound_at") or ""),
-                }
-            )
+            record = self._binding_record(int(key), value, installation)
+            records.append({**installation, **record} if active_only else record)
         return sorted(records, key=lambda item: item["app_id"])
 
+    @_serialized_state
+    def library_snapshot(self) -> dict[str, list[dict[str, Any]]]:
+        bindings = self._strict_bindings()
+        installations = self.list_installed()
+        return {
+            "installations": installations,
+            "bindings": self._indexed_bindings(bindings, installations),
+        }
+
+    @_serialized_state
+    def list_binding_records(self) -> list[dict[str, Any]]:
+        """Recovery does not depend on a valid, mounted download directory."""
+        bindings = self._strict_bindings()
+        if not bindings:
+            return []
+        try:
+            installations = self.list_installed()
+        except (OSError, TrainerDeckError):
+            installations = []
+        return self._indexed_bindings(bindings, installations)
+
+    @_serialized_state
     def list_bindings(self) -> dict[int, dict[str, Any]]:
-        resolved: dict[int, dict[str, Any]] = {}
-        for raw_app_id in self._bindings():
-            try:
-                app_id = int(raw_app_id)
-            except (TypeError, ValueError):
-                continue
-            if app_id <= 0:
-                continue
-            installation = self.get_binding(app_id)
-            if installation is not None:
-                resolved[app_id] = installation
-        return resolved
+        bindings = self._strict_bindings()
+        if not bindings:
+            return {}
+        records = self._indexed_bindings(bindings, self.list_installed(), active_only=True)
+        return {record["app_id"]: record for record in records}
+
+    @_serialized_state
+    def confirm_trainer_binding(
+        self, app_id: int, expected_installation_id: str, expected_bound_at: str,
+    ) -> dict[str, Any]:
+        """Confirm only the exact attempt that Steam has just read back."""
+        if type(app_id) is not int or not 0 < app_id < 2 ** 32:
+            raise TrainerDeckError("Steam AppID 无效")
+        if not isinstance(expected_installation_id, str) or not isinstance(expected_bound_at, str):
+            raise TrainerDeckError("绑定记录快照无效")
+        bindings = self._strict_bindings()
+        key = str(app_id)
+        value = bindings.get(key)
+        if not value or not value.get("active", True) or self._binding_snapshot(key, value) != {
+            "app_id": app_id,
+            "installation_id": expected_installation_id,
+            "bound_at": expected_bound_at,
+        }:
+            raise TrainerDeckError("绑定记录已变化，请刷新后重新确认启动项")
+        installation = self.get_installation(expected_installation_id, value.get("installation_folder") or "")
+        if value.get("pending_confirmation"):
+            value = {**value, "pending_confirmation": False}
+            self._save_bindings(bindings, {**bindings, key: value})
+        return {**installation, **self._binding_record(app_id, value, installation)}
 
     @_serialized_state
     def unbind_trainer(
@@ -2050,16 +2056,16 @@ class TrainerDeckCore:
             key = str(int(app_id))
         except (TypeError, ValueError):
             return False
-        bindings = self._bindings()
+        bindings = self._strict_bindings()
         value = bindings.get(key)
         removed = isinstance(value, dict) and bool(value.get("active", True))
         if isinstance(value, dict):
             value = dict(value)
             value["active"] = False
+            value["pending_confirmation"] = False
             value["launch_options_restored"] = bool(launch_options_restored)
             value["unbound_at"] = datetime.now(timezone.utc).isoformat()
-            bindings[key] = value
-            _atomic_write_json(self.bindings_path, bindings)
+            self._save_bindings(bindings, {**bindings, key: value})
         return removed
 
     @_serialized_state
@@ -2085,6 +2091,5 @@ class TrainerDeckCore:
         }
         if self._binding_snapshot(key, value) != expected:
             raise TrainerDeckError("绑定记录已变化，请刷新后重新确认强制移除")
-        del bindings[key]
-        _atomic_write_json(self.bindings_path, bindings)
+        self._save_bindings(bindings, {k: v for k, v in bindings.items() if k != key})
         return True

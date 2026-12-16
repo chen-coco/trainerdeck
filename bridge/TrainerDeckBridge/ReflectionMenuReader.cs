@@ -14,6 +14,7 @@ namespace TrainerDeckBridge
     {
         private const int MaxInputValueLength = 256;
         private const int MaxChoices = 128;
+        private const int MaxChoiceItemsScanned = MaxChoices * 4;
         private const int MaxChoiceLength = 200;
 
         private const BindingFlags InstanceFlags =
@@ -493,9 +494,11 @@ namespace TrainerDeckBridge
                 return;
             }
 
-            if (defined.kind == "unknown")
+            if (defined.kind == "unknown" || defined.kind == "select")
             {
-                option.kind = "unknown";
+                // An explicit combo tag must never fall through to the generic
+                // setter or action inferred from a wrapper's class name.
+                option.kind = defined.kind;
             }
             else if ((FrameworkCompat.IsNullOrWhiteSpace(option.kind)
                     || string.Equals(
@@ -521,7 +524,7 @@ namespace TrainerDeckBridge
             {
                 bool markedImportant;
                 option.tooltips = NormalizeTooltips(
-                    MergeTexts(option.tooltips, defined.tooltips),
+                    MergeTexts(option.tooltips, defined.tooltips, option.kind == "select"),
                     out markedImportant);
                 if (markedImportant)
                 {
@@ -573,7 +576,8 @@ namespace TrainerDeckBridge
 
         private static Dictionary<string, string> MergeTexts(
             IDictionary<string, string> reflected,
-            IDictionary<string, string> protocol)
+            IDictionary<string, string> protocol,
+            bool preserveAppendedLines = false)
         {
             Dictionary<string, string> merged =
                 reflected == null
@@ -588,6 +592,14 @@ namespace TrainerDeckBridge
             {
                 if (!FrameworkCompat.IsNullOrWhiteSpace(pair.Value))
                 {
+                    // The native picker may append help after parsing its menu.
+                    string existing;
+                    if (preserveAppendedLines
+                        && merged.TryGetValue(pair.Key, out existing)
+                        && existing.StartsWith(pair.Value.Trim() + "\n", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
                     merged[pair.Key] = pair.Value;
                 }
             }
@@ -637,42 +649,86 @@ namespace TrainerDeckBridge
             option.minimum = ReadNullableDouble(control, "MinimumValue");
             option.maximum = ReadNullableDouble(control, "MaximumValue");
             option.step = ReadNullableDouble(control, "Stepping");
-            if (option.kind == "select")
-            {
-                ReadChoices(option, control);
-            }
             return option;
+        }
+
+        // Keep the shared CLR2/CLR4 payload independent of PresentationFramework.
+        private static bool IsWpfControl(object control, string name)
+        {
+            for (Type type = control == null ? null : control.GetType();
+                type != null; type = type.BaseType)
+            {
+                if (type.FullName == name && type.Assembly.GetName().Name == "PresentationFramework")
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static void ReadChoices(TrainerOption option, object control)
         {
+            option.choice_status = "unavailable";
             object combo = GetMemberValue(control, "m_combobox");
-            object box = GetMemberValue(combo, "m_box");
-            IEnumerable items = GetMemberValue(box, "Items") as IEnumerable;
-            bool? editable = ReadNullableBoolean(box, "IsEditable");
-            if (items == null || !editable.HasValue)
+            object box = GetMemberValue(combo, "m_box") ?? combo;
+            if (!IsWpfControl(box, "System.Windows.Controls.ComboBox"))
             {
                 return;
             }
-            List<string> choices = new List<string>();
-            int count = 0;
-            foreach (object item in items)
+
+            bool? editable = ReadNullableBoolean(box, "IsEditable");
+            bool? readOnly = ReadNullableBoolean(box, "IsReadOnly");
+            if (!editable.HasValue || !readOnly.HasValue)
             {
-                string value = item as string;
-                if (++count > MaxChoices || value == null || value.Length == 0
-                    || value.Length > MaxChoiceLength || value != value.Trim()
-                    || ContainsControlCharacters(value))
-                {
-                    return;
-                }
-                if (!choices.Contains(value))
-                {
-                    choices.Add(value);
-                }
+                return;
             }
-            option.choices = choices;
-            option.choice_editable = editable.Value;
-            option.ChoicesReadable = true;
+
+            // Reading the list and verifying text entry are independent. A
+            // transient Items failure must never grant free text to a picker.
+            option.choice_editable = editable.Value && !readOnly.Value;
+            IEnumerable items = GetMemberValue(box, "Items") as IEnumerable;
+            if (items != null)
+            {
+                bool partial = false;
+                int scanned = 0;
+                try
+                {
+                    foreach (object item in items)
+                    {
+                        if (++scanned > MaxChoiceItemsScanned || option.choices.Count == MaxChoices)
+                        {
+                            partial = true;
+                            break;
+                        }
+                        string value = item as string;
+                        if (value == null && IsWpfControl(item, "System.Windows.Controls.ComboBoxItem"))
+                        {
+                            value = GetMemberValue(item, "Content") as string;
+                        }
+                        if (string.IsNullOrEmpty(value) || value.Length > MaxChoiceLength
+                            || value != value.Trim() || ContainsControlCharacters(value))
+                        {
+                            partial = true;
+                            continue;
+                        }
+                        if (!option.choices.Contains(value))
+                        {
+                            option.choices.Add(value);
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    // A data-bound collection can change during enumeration.
+                    // Keep verified entries and try again on the next capture.
+                    partial = true;
+                }
+                option.choice_status = !partial ? "ready"
+                    : option.choices.Count > 0 ? "partial" : "unavailable";
+            }
+
+            option.CanSubmitChoice = ReadNullableBoolean(box, "IsEnabled") == true
+                && (option.choice_editable || option.choices.Count > 0);
         }
 
         private static bool? ReadInputHidden(object control)
@@ -725,6 +781,12 @@ namespace TrainerDeckBridge
             }
 
             InputWriteTarget target = FindInputWriteTarget(control);
+            // A menu tag may identify a selection after the initial reflection
+            // pass. Only enable it if the native WPF control also matches.
+            if (option.kind == "select")
+            {
+                ReadChoices(option, control);
+            }
             string valueType = option.kind == "select"
                 ? "text"
                 : DetermineValueType(option, target);
@@ -745,7 +807,11 @@ namespace TrainerDeckBridge
                 && !string.Equals(valueType, "none", StringComparison.Ordinal)
                 && !string.Equals(applyMode, "none", StringComparison.Ordinal)
                 && IsCurrentValueCompatible(option.value, valueType)
-                && (option.kind != "select" || option.ChoicesReadable);
+                && (option.kind != "select" || (option.CanSubmitChoice
+                    && target.ValueType == typeof(string)
+                    && object.ReferenceEquals(target.Target, control)
+                    && option.value.Length <= MaxChoiceLength
+                    && option.value == option.value.Trim()));
         }
 
         private static string DetermineValueType(

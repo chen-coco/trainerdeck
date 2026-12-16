@@ -10,7 +10,7 @@ import {
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import { withTimeout } from "./async";
-import { deleteInstallation, listBindings, listInstalled } from "./backend";
+import { deleteInstallation, librarySnapshot } from "./backend";
 import { errorText } from "./errors";
 import { t } from "./i18n";
 import {
@@ -68,12 +68,11 @@ async function readLibrary(): Promise<{
   installations: InstalledTrainer[];
   bindings: TrainerBindingRecord[];
 }> {
-  const [installations, bindings] = await withTimeout(
-    Promise.all([listInstalled(), listBindings()]),
+  return withTimeout(
+    librarySnapshot(),
     READ_TIMEOUT_MS,
     t("读取修改器库超时，请重试。", "Loading the trainer library timed out. Please retry."),
   );
-  return { installations, bindings };
 }
 
 export function TrainerLibrary(props: TrainerLibraryProps) {
@@ -328,6 +327,8 @@ export function TrainerLibrary(props: TrainerLibraryProps) {
                   <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{installation.title || installation.game_name}</div>
                   <div style={{ fontSize: "12px", lineHeight: 1.5, opacity: 0.78 }}>
                     {installation.provider} · {installation.version || t("版本未知", "Unknown version")}
+                    {protectedBindings.some((item) => item.pending_confirmation) &&
+                      <div>{t("启动项尚未确认，请回到游戏面板核对", "Launch options are unconfirmed. Check the game panel.")}</div>}
                     <div>{protectedBindings.length > 0 ? t(`启动项关联：${boundNames}`, `Launch option references: ${boundNames}`) : t("尚未绑定游戏", "Not bound to a game")}</div>
                   </div>
                   <ButtonItem

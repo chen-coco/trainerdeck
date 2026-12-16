@@ -120,23 +120,24 @@ class Plugin:
             runtime = self._ensure_runtime()
             await runtime.start(self._emit_runtime_snapshot)
             self.runtime_started = True
-            for app_id, installation in (
-                core.list_bindings().items() if core is not None else []
-            ):
+            # Keep startup ownership checks and preparation in the same order
+            # as manual bind/delete operations, without blocking Decky events.
+            async with self._installation_operation_lock:
                 try:
-                    async with self._installation_operation_lock:
-                        runtime.prepare_bridge(app_id, installation)
-                except Exception as error:
-                    runtime.record_prepare_failure(
-                        app_id,
-                        installation,
-                        error,
-                    )
-                    decky.logger.warning(
-                        "Unable to refresh trainer bridge for app %s: %s",
-                        app_id,
-                        error,
-                    )
+                    bindings = await asyncio.to_thread(core.list_bindings) if core else {}
+                except (OSError, TrainerDeckError) as error:
+                    decky.logger.warning("Cannot restore trainer bindings: %s", error)
+                    bindings = {}
+                for app_id, installation in bindings.items():
+                    try:
+                        await asyncio.to_thread(runtime.prepare_bridge, app_id, installation)
+                    except Exception as error:
+                        runtime.record_prepare_failure(app_id, installation, error)
+                        decky.logger.warning(
+                            "Unable to refresh trainer bridge for app %s: %s",
+                            app_id,
+                            error,
+                        )
             decky.logger.info("TrainerDeck backend started")
         except Exception as error:
             self.runtime_start_error = str(error)
@@ -163,7 +164,7 @@ class Plugin:
                 pass
         return {
             "ok": self.core is not None,
-            "version": "0.8.5",
+            "version": "0.8.6",
             "python_version": sys.version.split()[0],
             "core_ready": self.core is not None,
             "core_error": self.core_start_error,
@@ -174,10 +175,10 @@ class Plugin:
         }
 
     async def get_settings(self):
-        return self._ensure_core().get_settings()
+        return await asyncio.to_thread(self._ensure_core().get_settings)
 
     async def save_settings(self, settings: dict):
-        return self._ensure_core().save_settings(settings)
+        return await asyncio.to_thread(self._ensure_core().save_settings, settings)
 
     async def search_trainers(self, query: str):
         core = self._ensure_core()
@@ -199,6 +200,9 @@ class Plugin:
     async def list_installed(self):
         core = self._ensure_core()
         return await asyncio.to_thread(core.list_installed)
+
+    async def library_snapshot(self):
+        return await asyncio.to_thread(self._ensure_core().library_snapshot)
 
     def _assert_deletion_sessions_idle(self, force_bindings: list[dict] | None):
         # A historical candidate path can reference this folder while the
@@ -273,10 +277,10 @@ class Plugin:
         )
 
     async def get_binding(self, app_id: int):
-        return self._ensure_core().get_binding(app_id)
+        return await asyncio.to_thread(self._ensure_core().get_binding, app_id)
 
     async def list_bindings(self):
-        return self._ensure_core().list_binding_records()
+        return await asyncio.to_thread(self._ensure_core().list_binding_records)
 
     async def bind_trainer(
         self,
@@ -290,6 +294,7 @@ class Plugin:
         shortcut_exe: str = "",
         launch_options_field: str = "",
         installation_folder: str = "",
+        pending_confirmation: bool = False,
     ):
         async with self._installation_operation_lock:
             if (
@@ -299,7 +304,8 @@ class Plugin:
                 self._require_runtime().validate_prepared_binding(
                     app_id, installation_id, managed_launch_executable,
                 )
-            return self._ensure_core().bind_trainer(
+            return await asyncio.to_thread(
+                self._ensure_core().bind_trainer,
                 app_id,
                 installation_id,
                 managed_launch_executable,
@@ -310,6 +316,16 @@ class Plugin:
                 shortcut_exe,
                 launch_options_field,
                 installation_folder,
+                pending_confirmation,
+            )
+
+    async def confirm_trainer_binding(
+        self, app_id: int, expected_installation_id: str, expected_bound_at: str,
+    ):
+        async with self._installation_operation_lock:
+            return await asyncio.to_thread(
+                self._ensure_core().confirm_trainer_binding,
+                app_id, expected_installation_id, expected_bound_at,
             )
 
     async def unbind_trainer(
@@ -318,7 +334,8 @@ class Plugin:
         launch_options_restored: bool = False,
     ):
         async with self._installation_operation_lock:
-            removed = self._ensure_core().unbind_trainer(
+            removed = await asyncio.to_thread(
+                self._ensure_core().unbind_trainer,
                 app_id,
                 launch_options_restored,
             )
@@ -330,7 +347,8 @@ class Plugin:
         self, app_id: int, expected_installation_id: str, expected_bound_at: str,
     ):
         async with self._installation_operation_lock:
-            removed = self._ensure_core().forget_trainer_binding(
+            removed = await asyncio.to_thread(
+                self._ensure_core().forget_trainer_binding,
                 app_id, expected_installation_id, expected_bound_at,
             )
             if removed and self.runtime_started and self.runtime is not None:
@@ -343,9 +361,8 @@ class Plugin:
         async with self._installation_operation_lock:
             core = self._ensure_core()
             runtime = self._require_runtime()
-            installation = (
-                core.get_installation(installation_id, installation_folder)
-                if installation_folder else core.get_installation(installation_id)
+            installation = await asyncio.to_thread(
+                core.get_installation, installation_id, installation_folder,
             )
             prepared = await asyncio.to_thread(
                 runtime.prepare_bridge,

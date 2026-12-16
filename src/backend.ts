@@ -26,6 +26,14 @@ export const downloadTrainer = callable<
 >("download_trainer");
 
 export const listInstalled = callable<[], InstalledTrainer[]>("list_installed");
+export const librarySnapshot = callable<[], {
+  installations: InstalledTrainer[];
+  bindings: TrainerBindingRecord[];
+}>("library_snapshot");
+
+export const confirmTrainerBinding = callable<
+  [appId: number, installationId: string, boundAt: string], InstalledTrainer
+>("confirm_trainer_binding");
 
 export const deleteInstallation = callable<
   [installationId: string, folder: string, forceBindings?: TrainerBindingIdentity[]],
@@ -61,6 +69,7 @@ export const bindTrainer = callable<
     shortcutExe: string,
     launchOptionsField?: "app" | "shortcut",
     installationFolder?: string,
+    pendingConfirmation?: boolean,
   ],
   InstalledTrainer
 >("bind_trainer");

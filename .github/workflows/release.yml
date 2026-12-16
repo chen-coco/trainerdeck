@@ -58,8 +58,24 @@ jobs:
             release/TrainerDeck-*.zip.sha256
           if-no-files-found: error
 
+  windows-controls:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Exercise editable selectors against both Bridge payloads
+        shell: pwsh
+        run: |
+          ./bridge/build.ps1 -Configuration Release
+          ./tests/Test-BridgeSelections.ps1
+
   publish:
-    needs: build
+    needs: [build, windows-controls]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'chen-coco/trainerdeck'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

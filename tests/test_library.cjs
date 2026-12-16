@@ -120,7 +120,10 @@ function mountLibrary(overrides = {}, backend = {}, recovery = false, steam = {}
     "react": react,
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "./async": asyncHelpers,
-    "./backend": { listInstalled: async () => [trainer], listBindings: async () => [], deleteInstallation: async () => true, forgetTrainerBinding: async () => true, ...backend },
+    "./backend": { librarySnapshot: async () => {
+      const [installations,bindings] = await Promise.all([backend.listInstalled?.() ?? [trainer],backend.listBindings?.() ?? []]);
+      return { installations,bindings };
+    }, listBindings: async () => [], deleteInstallation: async () => true, forgetTrainerBinding: async () => true, ...backend },
     "./i18n": i18n,
     "./errors": errors,
     "./library-state": policy,

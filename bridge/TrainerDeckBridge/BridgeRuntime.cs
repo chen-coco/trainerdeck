@@ -547,6 +547,9 @@ namespace TrainerDeckBridge
 
             while (true)
             {
+                // A request arriving during Capture belongs to the next poll.
+                // Never use an already captured snapshot to acknowledge it.
+                bool requested = Interlocked.Exchange(ref forceSnapshot, 0) == 1;
                 try
                 {
                     MenuSnapshot snapshot = menuReader.Capture();
@@ -559,9 +562,7 @@ namespace TrainerDeckBridge
                                 previousFingerprint,
                                 currentStructure,
                                 StringComparison.Ordinal)
-                            || Interlocked.Exchange(
-                                ref forceSnapshot,
-                                0) == 1;
+                            || requested;
 
                         if (publishFull)
                         {
@@ -585,6 +586,10 @@ namespace TrainerDeckBridge
                 }
                 catch (Exception ex)
                 {
+                    if (requested)
+                    {
+                        Interlocked.Exchange(ref forceSnapshot, 1);
+                    }
                     BridgeLog.Write(
                         "State poll failed: "
                         + ex.GetType().Name
@@ -897,6 +902,23 @@ namespace TrainerDeckBridge
                             CultureInfo.InvariantCulture)
                         : string.Empty);
                 builder.Append('|');
+                if (option.kind == "select")
+                {
+                    // The native dropdown can refresh after the command receipt,
+                    // with no change in its selected text or enabled state.
+                    builder.Append(option.choice_editable ? "1|" : "0|");
+                    builder.Append(option.choice_status);
+                    builder.Append('|');
+                    builder.Append(option.choices.Count);
+                    builder.Append('|');
+                    foreach (string choice in option.choices)
+                    {
+                        // Delimit by length so names containing separators remain distinct.
+                        builder.Append(choice.Length);
+                        builder.Append(':');
+                        builder.Append(choice);
+                    }
+                }
                 builder.Append(BuildStateKey(option));
                 builder.Append('\n');
             }

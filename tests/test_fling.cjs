@@ -177,8 +177,8 @@ assert.match(
 );
 assert.match(
   panelSource,
-  /mode === "automatic" \? sortedItems\.slice\(0, 1\) : sortedItems/,
-  "automatic search must collapse to one result while manual search keeps all results",
+  /const visibleItems = sortedItems;[\s\S]{0,90}setResults\(visibleItems\)/,
+  "all candidates must remain visible when the automatic match is ambiguous",
 );
 assert.throws(
   () => loaded.exports.parseFlingSearchItems("Cyberpunk 2077", {}),

@@ -77,6 +77,7 @@ export interface InstalledTrainer extends TrainerEntry {
   launch_options_field?: "app" | "shortcut" | null;
   shortcut_exe?: string;
   bound_at?: string;
+  pending_confirmation?: boolean;
 }
 
 export interface TrainerBindingRecord {
@@ -93,6 +94,7 @@ export interface TrainerBindingRecord {
   original_launch_options: string | null;
   applied_launch_options: string;
   bound_at: string;
+  pending_confirmation?: boolean;
   active: boolean;
   launch_options_restored: boolean;
   unbound_at: string;
@@ -155,6 +157,7 @@ export interface TrainerRuntimeOption {
   value?: string;
   choices?: string[];
   choice_editable?: boolean;
+  choice_status?: "ready" | "partial" | "unavailable";
   minimum?: number;
   maximum?: number;
   step?: number;

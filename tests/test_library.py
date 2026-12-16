@@ -425,6 +425,178 @@ class LibraryCoreTests(unittest.TestCase):
         self.assertTrue(Path(selected["folder"]).is_dir())
         self.assertEqual(self.core.list_binding_records()[0]["installation_folder"], duplicate["folder"])
 
+    def test_library_and_startup_index_scan_once_preserving_duplicates_and_orphans(self):
+        first = self.install()
+        second = self.install("v1-2")
+        different = self.install("v2", "c" * 24)
+        self.write_json(self.core.bindings_path, {
+            "12": {"installation_id": first["id"], "installation_folder": second["folder"]},
+            "13": {"id": different["id"]},
+            "14": {"installation_id": first["id"], "installation_folder": str(self.home / "missing"),
+                   "original_launch_options": "--retain-me"},
+            "15": {"id": first["id"], "active": False, "launch_options_restored": True},
+        })
+        with patch.object(self.core, "list_installed", wraps=self.core.list_installed) as scan:
+            snapshot = self.core.library_snapshot()
+            scan.assert_called_once()
+            self.assertEqual(len(snapshot["installations"]), 3)
+            records = snapshot["bindings"]
+            self.assertEqual([row["app_id"] for row in records], [12, 13, 14, 15])
+            self.assertEqual(records[0]["installation_folder"], second["folder"])
+            self.assertEqual(records[1]["installation_folder"], different["folder"])
+            self.assertEqual(records[2]["original_launch_options"], "--retain-me")
+            self.assertFalse(records[3]["active"])
+            self.assertFalse(any(row["pending_confirmation"] for row in records))
+            scan.reset_mock()
+            self.assertEqual(self.core.list_binding_records(), records)
+            scan.assert_called_once()
+            scan.reset_mock()
+            active = self.core.list_bindings()
+            self.assertEqual(set(active), {12, 13})
+            self.assertEqual(active[12]["folder"], second["folder"])
+            scan.assert_called_once()
+
+    def test_recovery_record_available_when_storage_is_offline(self):
+        installed = self.install()
+        self.core.bind_trainer(12, installed["id"], original_launch_options="原始启动项")
+        with patch.object(self.core, "list_installed", side_effect=PermissionError("offline")):
+            self.assertEqual(self.core.list_binding_records()[0]["original_launch_options"], "原始启动项")
+            with self.assertRaises(PermissionError):
+                self.core.library_snapshot()
+
+    def test_snapshot_excludes_staged_files_and_serializes_other_core_writers(self):
+        installed = self.install()
+        self.install(".temporary.staging", "b" * 24)
+        self.core.bind_trainer(12, installed["id"])
+        other_core = self.make_core()
+        entered = threading.Event()
+        release = threading.Event()
+        writer_ready = threading.Event()
+        scan = self.core.list_installed
+
+        def pause_scan():
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return scan()
+
+        def unbind():
+            writer_ready.set()
+            return other_core.unbind_trainer(12, True)
+
+        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(
+            self.core, "list_installed", side_effect=pause_scan,
+        ):
+            request = pool.submit(self.core.library_snapshot)
+            try:
+                self.assertTrue(entered.wait(5))
+                writer = pool.submit(unbind)
+                self.assertTrue(writer_ready.wait(5))
+                self.assertFalse(writer.done())
+            finally:
+                release.set()
+            snapshot = request.result(timeout=5)
+            self.assertEqual(snapshot["installations"], [installed])
+            self.assertTrue(snapshot["bindings"][0]["active"])
+            self.assertTrue(writer.result(timeout=5))
+        self.assertFalse(self.core.library_snapshot()["bindings"][0]["active"])
+
+    def test_damaged_binding_data_never_becomes_an_empty_writable_library(self):
+        installed = self.install()
+        self.core.bind_trainer(12, installed["id"], original_launch_options="中文备份")
+        backup = self.core.bindings_backup_path.read_bytes()
+        self.assertEqual(json.loads(backup)["12"]["original_launch_options"], "中文备份")
+        for damaged in (
+            b"\xff", b"broken", b"[]", b'{"12":null}', b'{"12":{}}',
+            b'{"12":{"id":"a","active":"false"}}',
+            b'{"12":{"id":"a","original_launch_options":123}}',
+            b'{"12":{"id":"a"},"12":{"id":"b"}}',
+            b'{"12":{"id":"a","candidate_launch_executables":[null]}}',
+        ):
+            self.core.bindings_path.write_bytes(damaged)
+            for operation in (
+                self.core.library_snapshot, self.core.list_bindings, self.core.list_binding_records,
+                lambda: self.core.get_binding(12),
+                lambda: self.core.bind_trainer(13, installed["id"]),
+                lambda: self.core.unbind_trainer(12, True),
+                lambda: self.core.confirm_trainer_binding(12, installed["id"], ""),
+            ):
+                with self.subTest(damaged=damaged, operation=operation):
+                    with self.assertRaisesRegex(TrainerDeckError, "bindings.json.bak"):
+                        operation()
+                    self.assertEqual(self.core.bindings_path.read_bytes(), damaged)
+                    self.assertEqual(self.core.bindings_backup_path.read_bytes(), backup)
+
+    def test_unreadable_bindings_and_failed_backup_prevent_replacement(self):
+        installed = self.install()
+        self.core.bind_trainer(12, installed["id"], original_launch_options="original")
+        before = self.core.bindings_path.read_bytes()
+        with patch.object(Path, "read_text", side_effect=PermissionError("unreadable")):
+            with self.assertRaisesRegex(TrainerDeckError, "无法确认绑定状态"):
+                self.core.unbind_trainer(12, True)
+        with patch("trainerdeck_core._atomic_write_json", side_effect=PermissionError("unwritable")) as write:
+            with self.assertRaises(PermissionError):
+                self.core.unbind_trainer(12, True)
+            self.assertEqual(write.call_count, 1)
+            self.assertEqual(write.call_args.args[0], self.core.bindings_backup_path)
+        self.assertEqual(self.core.bindings_path.read_bytes(), before)
+        self.assertEqual(self.core.bindings_backup_path.read_bytes(), before)
+
+    def test_pending_binding_survives_restart_and_is_confirmed_by_exact_attempt_only(self):
+        original = self.install()
+        other = self.install("v2", "c" * 24)
+        pending = self.core.bind_trainer(
+            12, original["id"], original_launch_options="", applied_launch_options="attempt one",
+            pending_confirmation=True,
+        )
+        self.assertTrue(pending["pending_confirmation"])
+        restarted = self.make_core()
+        self.assertEqual(restarted.get_binding(12), pending)
+        self.assertTrue(restarted.library_snapshot()["bindings"][0]["pending_confirmation"])
+        with self.assertRaisesRegex(TrainerDeckError, "绑定"):
+            restarted.delete_installation(original["id"], original["folder"])
+        with self.assertRaisesRegex(TrainerDeckError, "AppID 12"):
+            restarted.bind_trainer(13, original["id"])
+        before = restarted.bindings_path.read_bytes()
+        retry = restarted.bind_trainer(
+            12, other["id"], original_launch_options="attempt one", applied_launch_options="attempt two",
+            pending_confirmation=True,
+        )
+        self.assertEqual(restarted.bindings_backup_path.read_bytes(), before)
+        self.assertEqual(retry["original_launch_options"], "")
+        self.assertIn(original["executable"], retry["candidate_launch_executables"])
+        self.assertIn(other["executable"], retry["candidate_launch_executables"])
+        current = restarted.bindings_path.read_bytes()
+        for identity in (
+            (12, original["id"], pending["bound_at"]),
+            (12, other["id"], "stale"),
+            (13, other["id"], retry["bound_at"]),
+        ):
+            with self.assertRaisesRegex(TrainerDeckError, "已变化"):
+                restarted.confirm_trainer_binding(*identity)
+            self.assertEqual(restarted.bindings_path.read_bytes(), current)
+        identity = (12, other["id"], retry["bound_at"])
+        confirmed = restarted.confirm_trainer_binding(*identity)
+        self.assertEqual(confirmed, {**retry, "pending_confirmation": False})
+        self.assertEqual(restarted.bindings_backup_path.read_bytes(), current)
+        self.assertEqual(self.core.get_binding(12), confirmed)
+        with patch("trainerdeck_core._atomic_write_json") as write:
+            self.assertEqual(self.core.confirm_trainer_binding(*identity), confirmed)
+            write.assert_not_called()
+        self.assertTrue(restarted.unbind_trainer(12, True))
+        with self.assertRaisesRegex(TrainerDeckError, "已变化"):
+            restarted.confirm_trainer_binding(*identity)
+
+    def test_pending_confirmation_needs_baseline_and_expected_target(self):
+        installed = self.install()
+        for original, applied, pending in ((None, "target", True), ("", "", True), ("", "target", "false")):
+            with self.assertRaises(TrainerDeckError):
+                self.core.bind_trainer(
+                    12, installed["id"], original_launch_options=original,
+                    applied_launch_options=applied, pending_confirmation=pending,
+                )
+        self.assertFalse(self.core.bindings_path.exists())
+        self.assertFalse(self.core.bind_trainer(12, installed["id"])["pending_confirmation"])
+
     def test_parent_outside_wrong_id_and_spoofed_metadata_are_rejected(self):
         selected = self.install()
         for folder, identifier in [

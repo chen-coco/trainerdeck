@@ -27,6 +27,33 @@ internal sealed class CheatOptionSetValue : UserControl
     public string GetInputValue() { return m_textbox.Text; }
     public void SetInputValue(string value) { m_textbox.Text = value; }
 }
+// A newer wrapper may have an unfamiliar class name. The menu identifies
+// the widget, but a matching native control is still required for writes.
+internal sealed class VariantChoice : UserControl
+{
+    public string ID = "variant";
+    public string[] m_tooltip_texts = { "选择目标\n将更新列表" };
+    public object m_combobox;
+    private string value = "1";
+    public string GetInputValue() { return value; }
+    public void SetInputValue(string text) { value = text; }
+}
+internal sealed class UnstableCombo : ComboBox
+{
+    public bool FailBeforeFirst;
+    public new IEnumerable Items
+    {
+        get
+        {
+            if (!FailBeforeFirst) yield return "stable";
+            throw new InvalidOperationException("list changed during enumeration");
+        }
+    }
+}
+internal sealed class UnverifiedCombo : ComboBox
+{
+    public new bool IsReadOnly { get { throw new InvalidOperationException("unknown"); } }
+}
 internal sealed class SelectionWindow : Window
 {
     public WrapPanel m_cheat_options_area = new WrapPanel();
@@ -59,6 +86,7 @@ internal static class BridgeSelectionHarness
 
             Application app = new Application();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            CheckChoiceSnapshots(bridge, readerType);
             Assembly ui = args.Length > 1 ? Assembly.LoadFrom(Path.GetFullPath(args[1])) : null;
             if (ui != null) LoadThemes(app, ui);
             SelectionWindow window = new SelectionWindow();
@@ -173,6 +201,115 @@ internal static class BridgeSelectionHarness
             Console.Error.WriteLine(error);
             return 1;
         }
+    }
+
+    private static void CheckChoiceSnapshots(Assembly bridge, Type readerType)
+    {
+        Type factory = bridge.GetType("TrainerDeckBridge.ProtocolFactory", true);
+        IDictionary hello = (IDictionary)factory.GetMethod("Hello", Any).Invoke(
+            null, new object[] { 1, "token", 1L, "session", "trainer", "ui" });
+        Check((string)hello["bridge_version"] == "0.8.6", "Bridge reports the release version");
+        Check(((IList)hello["capabilities"]).Contains("selection_snapshot_v2"), "choice status is advertised");
+
+        MethodInfo fingerprint = bridge.GetType("TrainerDeckBridge.BridgeRuntime", true)
+            .GetMethod("BuildStructureFingerprint", Any);
+        SelectionWindow window = new SelectionWindow();
+        int calls = 0;
+        window.ExecuteTrainerCommand = delegate(string id, string args) { calls++; };
+        ComboBox box = new ComboBox { IsEditable = true };
+        VariantChoice control = new VariantChoice { m_combobox = box };
+        window.m_cheat_options_area.Children.Add(control);
+        object reader = Activator.CreateInstance(readerType, Any, null, new object[] { window }, null);
+        Call(reader, "ReportMenuPayload", "F1 - <combobox default=\"1\">选项 --variant **选择目标", "F1 - Choice");
+        Func<object> capture = delegate { return Option(Call(reader, "Capture"), "variant"); };
+        Func<string> key = delegate {
+            return (string)fingerprint.Invoke(null, new object[] { Call(reader, "Capture") });
+        };
+
+        object current = capture();
+        Check((string)((IDictionary)Get(current, "tooltips"))["zh_cn"] == "选择目标\n将更新列表",
+            "native instructions appended to the menu tooltip are preserved");
+        Check((string)Get(current, "choice_status") == "ready" && ((IList)Get(current, "choices")).Count == 0,
+            "a confirmed empty list is ready");
+        Check((bool)Get(current, "value_controllable") && (bool)Get(current, "choice_editable"),
+            "menu-identified WPF widget allows editing with an empty list");
+        object result = Call(reader, "ExecuteValueOnUiThread", "variant", "001", "1");
+        Check((string)Get(result, "status") == "applied" && calls == 1, "editable text dispatches once");
+        string before = key();
+        Check(before == key(), "unchanged polls remain quiet after a command");
+        box.Items.Add("001");
+        string after = key();
+        Check(before != after && after == key(), "a delayed list-only update is published exactly once");
+        box.Items.Add("second");
+        before = key();
+        box.Items.Remove("001");
+        box.Items.Add("001");
+        Check(before != key(), "order-only changes are published");
+        before = key();
+        box.IsReadOnly = true;
+        Check(before != key() && !(bool)Get(capture(), "choice_editable"),
+            "IsReadOnly overrides IsEditable and changes the fingerprint");
+        result = Call(reader, "ExecuteValueOnUiThread", "variant", "other", "001");
+        Check((string)Get(result, "error") == "choice-unavailable" && calls == 1, "picker rejects unlisted text");
+        result = Call(reader, "ExecuteValueOnUiThread", "variant", "second", "001");
+        Check((string)Get(result, "status") == "applied" && calls == 2, "picker accepts a listed choice");
+        before = key();
+        box.Items.Add(" bad");
+        Check(before != key(), "status-only changes are published");
+        box.Items.Add("");
+        box.Items.Add("bad\tname");
+        box.Items.Add(new string('x', 201));
+        box.Items.Add(new object());
+        box.Items.Add(new ComboBoxItem { Content = "valid" });
+        box.Items.Add("001");
+        current = capture();
+        IList names = (IList)Get(current, "choices");
+        Check((string)Get(current, "choice_status") == "partial" && names.Count == 3
+            && (string)names[0] == "second" && (string)names[1] == "001" && (string)names[2] == "valid",
+            "bad entries are isolated and names are deduplicated in order");
+        Check((bool)Get(current, "value_controllable"), "valid entries remain selectable");
+        box.Items.Clear();
+        Check(!(bool)Get(capture(), "value_controllable"), "empty picker has no action");
+        for (int i = 0; i < 129; i++) box.Items.Add(i.ToString());
+        current = capture();
+        Check((string)Get(current, "choice_status") == "partial" && ((IList)Get(current, "choices")).Count == 128,
+            "long lists keep a bounded subset");
+        result = Call(reader, "ExecuteValueOnUiThread", "variant", "128", "second");
+        Check((string)Get(result, "error") == "choice-unavailable" && calls == 2,
+            "selection-only submission is checked against the published subset");
+        box.Items.Clear();
+        box.Items.Add("A|B");
+        box.Items.Add("C");
+        before = key();
+        box.Items.Clear();
+        box.Items.Add("A");
+        box.Items.Add("B|C");
+        Check(before != key(), "delimiters in names cannot merge two distinct lists");
+
+        UnstableCombo unstable = new UnstableCombo { IsEditable = true };
+        control.m_combobox = unstable;
+        current = capture();
+        Check((string)Get(current, "choice_status") == "partial" && ((IList)Get(current, "choices")).Contains("stable"),
+            "failed enumeration preserves verified choices");
+        unstable.FailBeforeFirst = true;
+        current = capture();
+        Check((string)Get(current, "choice_status") == "unavailable" && ((IList)Get(current, "choices")).Count == 0,
+            "no stale entries survive an unreadable list");
+        Check((bool)Get(current, "value_controllable") && (bool)Get(current, "choice_editable"),
+            "list failure does not disable separately confirmed text entry");
+        unstable.IsReadOnly = true;
+        Check(!(bool)Get(capture(), "value_controllable"), "list failure never upgrades a picker");
+        control.m_combobox = new UnverifiedCombo { IsEditable = true };
+        Check(!(bool)Get(capture(), "value_controllable"), "unknown input policy disables submission");
+        control.m_combobox = new ComboBox { IsEditable = true, IsEnabled = false };
+        Check(!(bool)Get(capture(), "value_controllable"), "disabled inner combobox cannot be written");
+        control.m_combobox = new TextBox();
+        Check(!(bool)Get(capture(), "value_controllable"), "menu label alone cannot enable text submission");
+        window.m_cheat_options_area.Children.Clear();
+        window.m_cheat_options_area.Children.Add(new CheatOptionSetValue { ID = "variant" });
+        current = capture();
+        Check(!(bool)Get(current, "value_controllable") && !(bool)Get(current, "action_controllable"),
+            "a mismatched setter cannot bypass a menu's dropdown restrictions");
     }
 
     private static void CheckMenu(object reader)
