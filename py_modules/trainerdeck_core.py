@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 
-PLUGIN_VERSION = "0.9.2"
+PLUGIN_VERSION = "0.9.3"
 SCHEMA_VERSION = 3
 SETTINGS_FILENAME = "settings.json"
 BINDINGS_FILENAME = "bindings.json"
@@ -888,6 +888,8 @@ class TrainerDeckCore:
         destination: Path,
         max_bytes: int,
         official_only: bool,
+        *,
+        selected_version: bool = False,
     ) -> tuple[str, str, str]:
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme != "https" or not parsed.netloc:
@@ -906,11 +908,15 @@ class TrainerDeckCore:
         digest = hashlib.sha256()
         written = 0
         try:
-            with urllib.request.urlopen(
-                request,
-                timeout=45,
-                context=_trusted_ssl_context(),
-            ) as response:
+            if selected_version:
+                from trainerdeck_versions import open_official
+
+                response = open_official(request, timeout=45)
+            else:
+                response = urllib.request.urlopen(
+                    request, timeout=45, context=_trusted_ssl_context(),
+                )
+            with response:
                 final_url = response.geturl()
                 if urllib.parse.urlparse(final_url).scheme != "https":
                     raise TrainerDeckError("下载重定向到了非 HTTPS 地址")
@@ -1099,7 +1105,20 @@ class TrainerDeckCore:
             entry.get("page_url") and not entry.get("download_url")
         ):
             entry = self._page_details(entry)
+        return self._install_download(entry)
 
+    def download_trainer_version(
+        self, installation_id: str, installation_folder: str, candidate_id: str,
+    ) -> dict[str, Any]:
+        from trainerdeck_versions import selected_version_entry
+
+        entry = selected_version_entry(self, installation_id, installation_folder, candidate_id)
+        return self._install_download(entry, selected_version=True)
+
+    def _install_download(
+        self, entry: dict[str, Any], *, selected_version: bool = False,
+    ) -> dict[str, Any]:
+        provider = str(entry.get("provider") or "")
         download_url = str(entry.get("download_url") or "")
         if not download_url:
             raise TrainerDeckError("这个结果没有可用下载地址")
@@ -1110,11 +1129,14 @@ class TrainerDeckCore:
         with tempfile.TemporaryDirectory(dir=self.runtime_dir) as temporary_name:
             temporary = Path(temporary_name)
             payload = temporary / "payload.bin"
+            options = {"official_only": provider == "fling-official"}
+            if selected_version:
+                options["selected_version"] = True
             suggested_name, content_type, sha256 = self._download_to_file(
                 download_url,
                 payload,
                 max_bytes=MAX_DOWNLOAD_BYTES,
-                official_only=provider == "fling-official",
+                **options,
             )
             expected_hash = str(entry.get("sha256") or "").casefold()
             if expected_hash and expected_hash != sha256:

@@ -9,6 +9,7 @@ import type {
   TrainerDeckSettings,
   TrainerEntry,
   TrainerRuntimeSnapshot,
+  TrainerVersionList,
 } from "./types";
 
 export const getBackendStatus = callable<[], BackendStatus>("backend_status");
@@ -19,6 +20,14 @@ export const saveSettings = callable<
   [settings: TrainerDeckSettings],
   TrainerDeckSettings
 >("save_settings");
+
+export const listTrainerVersions = callable<
+  [installationId: string, installationFolder: string], TrainerVersionList
+>("list_trainer_versions");
+
+export const downloadTrainerVersion = callable<
+  [installationId: string, installationFolder: string, candidateId: string], InstalledTrainer
+>("download_trainer_version");
 
 export const downloadTrainer = callable<
   [entry: TrainerEntry],

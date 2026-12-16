@@ -13,6 +13,7 @@ import { withTimeout } from "./async";
 import { deleteInstallation, librarySnapshot } from "./backend";
 import { errorText } from "./errors";
 import { t } from "./i18n";
+import { VersionPicker } from "./version-picker";
 import {
   installationBindingState,
   installationKey,
@@ -320,6 +321,8 @@ export function TrainerLibrary(props: TrainerLibraryProps) {
             const key = installationKey(installation);
             const protectedBindings = installationReferences(installation, bindings);
             const bindingState = installationBindingState(installation, bindings, target);
+            const switching = bindingState === "available" && bindings.some((record) =>
+              record.active && record.app_id === target?.appId && record.installation_id !== installation.id);
             const boundNames = protectedBindings.map((record) => record.display_name || record.title || String(record.app_id)).join("、");
             return (
               <Fragment key={key}>
@@ -327,6 +330,7 @@ export function TrainerLibrary(props: TrainerLibraryProps) {
                   <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{installation.title || installation.game_name}</div>
                   <div style={{ fontSize: "12px", lineHeight: 1.5, opacity: 0.78 }}>
                     {installation.provider} · {installation.version || t("版本未知", "Unknown version")}
+                    {installation.download_name && <div style={{ overflowWrap: "anywhere" }}>{installation.download_name}</div>}
                     {protectedBindings.some((item) => item.suspended) && <div>{t("已暂时禁用", "Temporarily disabled")}</div>}
                     {protectedBindings.some((item) => item.pending_confirmation) &&
                       <div>{t("启动项尚未确认，请回到游戏面板核对", "Launch options are unconfirmed. Check the game panel.")}</div>}
@@ -345,6 +349,7 @@ export function TrainerLibrary(props: TrainerLibraryProps) {
                     {operation === `bind:${key}` ? t("正在绑定…", "Binding…")
                       : bindingState === "bound-here" ? t("已绑定当前游戏", "Bound to Current Game")
                       : bindingState === "bound-elsewhere" ? t("已绑定其他目标", "Bound to Another Target")
+                      : switching ? t("切换到此版本", "Switch to This Version")
                       : t("绑定当前游戏", "Bind to Current Game")}
                   </ButtonItem>
                   <Focusable style={{ display: "flex", gap: "8px", marginTop: "8px", marginBottom: "10px" }}>
@@ -355,6 +360,9 @@ export function TrainerLibrary(props: TrainerLibraryProps) {
                       {operation === `delete:${key}` ? t("正在删除…", "Deleting…") : t("删除文件", "Delete Files")}
                     </DialogButton>
                   </Focusable>
+                  <VersionPicker installation={installation} disabled={unavailable || confirmation !== null}
+                    onBusy={(active) => active ? beginOperation(`version:${key}`) : finishOperation()}
+                    onDownloaded={load} />
                   {confirmation?.key === key && (
                     <div role="group" aria-label={t("确认删除本地修改器", "Confirm local trainer deletion")} style={{ border: "1px solid #d9a34b", borderRadius: "4px", padding: "10px", marginBottom: "10px", fontSize: "12px", lineHeight: 1.5, overflowWrap: "anywhere" }}>
                       <div style={{ fontWeight: 600 }}>{t("删除本地修改器？", "Delete local trainer?")}</div>

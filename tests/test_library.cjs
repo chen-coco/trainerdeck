@@ -120,6 +120,7 @@ function mountLibrary(overrides = {}, backend = {}, recovery = false, steam = {}
     "react": react,
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "./async": asyncHelpers,
+    "./version-picker": { VersionPicker: "VersionPicker" },
     "./backend": { librarySnapshot: async () => {
       const [installations,bindings] = await Promise.all([backend.listInstalled?.() ?? [trainer],backend.listBindings?.() ?? []]);
       return { installations,bindings };
@@ -270,7 +271,7 @@ function deferred() {
   });
   await historical.flush();
   assert.ok(historical.text().includes("Launch option references:"));
-  assert.equal(historical.button("Bind to Current Game").disabled, false, "A historical path reference does not become a current-ID binding");
+  assert.equal(historical.button("Switch to This Version").disabled, false, "A historical path reference does not become a current-ID binding");
   historical.click("Delete Files");
   await historical.flush();
   assert.ok(historical.confirmation(), "Historical executable references are included in forced deletion confirmation");

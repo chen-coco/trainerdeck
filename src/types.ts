@@ -61,6 +61,21 @@ export interface TrainerSearchPlan {
   warnings: string[];
 }
 
+export interface TrainerVersionList {
+  game_version: string;
+  page_updated: string;
+  latest_id: string;
+  update_status: "newer_candidate" | "same_link" | "unknown";
+  candidates: Array<{
+    id: string;
+    download_name: string;
+    added_at: string;
+    size: string;
+    version: string;
+    matches_installed: boolean;
+  }>;
+}
+
 export interface InstalledTrainer extends TrainerEntry {
   folder: string;
   executable: string;

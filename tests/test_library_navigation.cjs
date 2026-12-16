@@ -103,6 +103,7 @@ const shared = {
   "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
   "./async": { withTimeout: (promise) => promise },
   "./backend": {},
+  "./version-picker": { VersionPicker: "VersionPicker" },
   "./errors": { errorText: String },
   "./i18n": { t: (_zh, en) => en, localizedTrainerText: (value) => value?.en || "" },
 };
@@ -120,6 +121,7 @@ const index = loadSource("src/index.tsx", {
   "./settings": settings,
   "./recovery": recovery,
   "./runtime-controls": {},
+  "./favorite-migration": { FavoriteMigration: "FavoriteMigration" },
   "./profiles": { TrainerProfiles: "TrainerProfiles" },
   "./game-preferences": { readGamePreferences: () => ({}) },
   "./game-picker": { GamePicker: "GamePicker", GameSettings: "GameSettings" },

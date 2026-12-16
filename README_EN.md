@@ -63,7 +63,7 @@ Version 0.8.1 moves My Trainer Library to Open Settings → My Trainer Library. 
 
 Selecting Delete Files shows the folder and confirmation controls directly in the library entry. Force Unbind and Delete is available for trainers with remaining binding records. After confirmation, it clears those records and deletes the local trainer files, including when the original game or Non-Steam shortcut has been removed and its launch options cannot be restored. If the files are already missing, confirmed residual records are cleaned up; permission errors are not treated as missing files. Exit any game and trainer using these files before deleting them. Leaving the page does not silently cancel a confirmed deletion. Success and failure both produce a notification.
 
-Favorite options appear first. Filter by Chinese or English names and groups, show only favorites or enabled options, and collapse groups. Favorites are stored separately for each game and trainer file version; select them again after changing versions. Filtering and collapsing never change trainer option state or execute actions.
+Favorite options appear first. Filter by Chinese or English names and groups, show only favorites or enabled options, and collapse groups. Favorites are stored separately for each game and trainer file version. Matching favorites can be migrated manually. Filtering and collapsing never change trainer option state or execute actions.
 
 0.9.0 shows controls before search when bound. Favorites and focus are easier to reach. Numeric steps change the draft until you confirm.
 
@@ -71,7 +71,9 @@ Favorite options appear first. Filter by Chinese or English names and groups, sh
 
 0.9.2 adds local named profiles scoped by game and trainer executable hash. Preview changes before applying. Only reversible toggles and their staged values participate. Resume only restores confirmed pauses in the same session and respects manual changes.
 
-0.8.6 updates the Bridge. Upgrade synchronization for existing bindings and restart the game. Editable dropdowns support typing, choosing a saved item and invoking native buttons. Apply the field before saving. Save and teleport are separate actions. The panel reports incomplete lists and only enables typing for editable controls. Use the native window for unsupported layouts.
+0.9.3 checks official FLiNG attachments on demand in My Trainer Library. Downloads keep the existing files. Bind a new version to switch, or rebind an older one to roll back. Preview compatible favorites before adding them to the new version.
+
+0.8.6 updates the Bridge. Upgrade synchronization for existing bindings and restart the game. Editable dropdowns support typing, choosing a saved item and invoking native buttons. Typing and selecting only edit the draft. Press Save, Teleport or Apply to execute the corresponding action. The panel reports incomplete lists and only enables typing for editable controls. Use the native window for unsupported layouts.
 
 A recovery record is kept until Steam confirms the launch options. After an interruption, use Recheck Launch Options for a read-only comparison or open Recovery if the options differ.
 
@@ -147,15 +149,15 @@ python scripts/package.py --verify
 release/TrainerDeck-<version>.zip
 ```
 
-The current version produces `release/TrainerDeck-0.9.2.zip`.
+The current version produces `release/TrainerDeck-0.9.3.zip`.
 
 ### Verify a release
 
 Download the ZIP and its `.sha256` file from the same GitHub Release. Run these commands in the download directory with an authenticated GitHub CLI.
 
 ```bash
-sha256sum --check TrainerDeck-0.9.2.zip.sha256
-gh attestation verify TrainerDeck-0.9.2.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.9.2
+sha256sum --check TrainerDeck-0.9.3.zip.sha256
+gh attestation verify TrainerDeck-0.9.3.zip --repo chen-coco/trainerdeck --source-ref refs/tags/v0.9.3
 ```
 
 Starting with v0.8.5, pushing a stable version tag matching `package.json` triggers the [release workflow](.github/workflows/release.yml). It builds with locked dependencies, runs tests, compares the archive with the source and build outputs, and checks the embedded Bridge payloads and Mono.Cecil. It publishes the ZIP and SHA-256 after GitHub issues a build attestation. Provenance identifies the build source and workflow. It does not guarantee runtime safety.

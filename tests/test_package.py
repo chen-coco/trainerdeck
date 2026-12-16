@@ -118,6 +118,10 @@ class DeckyPackageTests(unittest.TestCase):
                     "TrainerDeck/py_modules/trainerdeck_runtime.py",
                     names,
                 )
+                self.assertIn(
+                    "TrainerDeck/py_modules/trainerdeck_versions.py",
+                    names,
+                )
                 self.assertIn("TrainerDeck/README_EN.md", names)
                 external_bridge_payloads = [
                     name
@@ -159,8 +163,8 @@ import runpy, sys, types
 from pathlib import Path
 sys.modules['decky'] = types.ModuleType('decky')
 runpy.run_path('main.py')
-import trainerdeck_core, trainerdeck_runtime
-for module in (trainerdeck_core, trainerdeck_runtime):
+import trainerdeck_core, trainerdeck_runtime, trainerdeck_versions
+for module in (trainerdeck_core, trainerdeck_runtime, trainerdeck_versions):
     assert Path(module.__file__).resolve().parent == Path('py_modules').resolve()
 """],
                 cwd=Path(temporary) / package.PREFIX,

@@ -164,7 +164,7 @@ class Plugin:
                 pass
         return {
             "ok": self.core is not None,
-            "version": "0.9.2",
+            "version": "0.9.3",
             "python_version": sys.version.split()[0],
             "core_ready": self.core is not None,
             "core_error": self.core_start_error,
@@ -203,6 +203,21 @@ class Plugin:
 
     async def library_snapshot(self):
         return await asyncio.to_thread(self._ensure_core().library_snapshot)
+
+    async def list_trainer_versions(self, installation_id: str, installation_folder: str):
+        from trainerdeck_versions import list_trainer_versions
+
+        return await asyncio.to_thread(
+            list_trainer_versions, self._ensure_core(), installation_id, installation_folder,
+        )
+
+    async def download_trainer_version(
+        self, installation_id: str, installation_folder: str, candidate_id: str,
+    ):
+        return await asyncio.to_thread(
+            self._ensure_core().download_trainer_version,
+            installation_id, installation_folder, candidate_id,
+        )
 
     def _assert_deletion_sessions_idle(self, force_bindings: list[dict] | None):
         # A historical candidate path can reference this folder while the

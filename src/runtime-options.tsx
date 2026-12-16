@@ -23,6 +23,7 @@ import {
 import type { TrainerRuntimeOption, TrainerRuntimeSnapshot } from "./types";
 
 interface RuntimeOptionsPanelProps {
+  refreshKey?: number;
   runtime: TrainerRuntimeSnapshot;
   renderOption: (option: TrainerRuntimeOption) => ReactNode;
 }
@@ -41,7 +42,7 @@ export function RuntimeOptionsPanel(props: RuntimeOptionsPanelProps) {
   );
 }
 
-function ScopedRuntimeOptionsPanel({ runtime, renderOption }: RuntimeOptionsPanelProps) {
+function ScopedRuntimeOptionsPanel({ runtime, renderOption, refreshKey }: RuntimeOptionsPanelProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [lastFocused, setLastFocused] = useState("");
   const [query, setQuery] = useState("");
@@ -70,7 +71,7 @@ function ScopedRuntimeOptionsPanel({ runtime, renderOption }: RuntimeOptionsPane
     const unsubscribe = controller.subscribe(setFavoritesState);
     void controller.load();
     return unsubscribe;
-  }, [controller]);
+  }, [controller, refreshKey]);
 
   const favorites = new Set(favoritesState.favorites);
   const activeStateAvailable = runtime.connected && runtime.game_available === true;

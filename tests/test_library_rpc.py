@@ -10,6 +10,7 @@ import asyncio
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import shutil
 import sys
@@ -200,6 +201,80 @@ class LibraryRpcTests(unittest.IsolatedAsyncioTestCase):
             "sessions": runtime._sessions,
             "revisions": runtime._revisions,
         })
+
+    async def test_version_rpc_revalidates_and_installs_the_selected_older_file_only(self):
+        current = await self.download()
+        core = self.plugin._ensure_core()
+        page_url = "https://flingtrainer.com/trainer/example-trainer/"
+        current_url = "https://flingtrainer.com/downloads/current,,"
+        older_url = "https://flingtrainer.com/downloads/older,,"
+        metadata_path = Path(current["folder"]) / METADATA_FILENAME
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata.update(provider="fling-official", page_url=page_url, download_url=current_url)
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+        await self.prepare_and_bind(current)
+        original = metadata_path.read_bytes()
+        binding = core.bindings_path.read_bytes()
+        rows = """
+            <table class="da-attachments-table"><tbody>
+              <tr class="zip">
+                <td class="attachment-title"><a href="/downloads/current,,">Game.v2.Trainer</a></td>
+                <td class="attachment-date">2026-08-30 12:00</td>
+              </tr>
+              <tr class="zip">
+                <td class="attachment-title"><a href="/downloads/older,,">Game.v1.1.Trainer</a></td>
+                <td class="attachment-date">2026-07-15 12:30</td>
+              </tr>
+            </tbody></table>
+        """
+        event_thread = threading.get_ident()
+        requests = []
+
+        def fake_open(request, *, timeout):
+            self.assertNotEqual(threading.get_ident(), event_thread)
+            url = request.full_url
+            self.assertIn(url, (page_url, older_url))
+            requests.append(url)
+            is_page = url == page_url
+            payload = rows.encode("utf-8") if is_page else self.archive.read_bytes()
+            response = io.BytesIO(payload)
+            response.geturl = lambda: url
+            response.headers = mock.Mock()
+            response.headers.get.return_value = str(len(payload))
+            response.headers.get_content_charset.return_value = "utf-8"
+            response.headers.get_content_type.return_value = "text/html" if is_page else "application/zip"
+            response.headers.get_filename.return_value = "Game.v1.1.Trainer.zip"
+            return response
+
+        with (
+            mock.patch("trainerdeck_versions.open_official", side_effect=fake_open),
+            mock.patch("urllib.request.urlopen", side_effect=AssertionError("unguarded request")),
+        ):
+            args = current["id"], current["folder"]
+            catalog = await self.plugin.list_trainer_versions(*args)
+            self.assertEqual(requests, [page_url])
+            self.assertEqual(catalog["update_status"], "same_link")
+            candidate = catalog["candidates"][1]["id"]
+            with self.assertRaisesRegex(TrainerDeckError, "版本标识无效"):
+                await self.plugin.download_trainer_version(*args, older_url)
+            self.assertEqual(requests, [page_url])
+            history = await self.plugin.download_trainer_version(*args, candidate)
+            self.assertEqual(requests, [page_url, page_url, older_url])
+            rows = rows.replace("Game.v1.1.Trainer", "Game.v1.2.Trainer")
+            with self.assertRaisesRegex(TrainerDeckError, "重新查询"):
+                await self.plugin.download_trainer_version(*args, candidate)
+            self.assertEqual(requests, [page_url, page_url, older_url, page_url])
+
+        self.assertEqual(history["provider"], "fling-official")
+        self.assertEqual(history["download_url"], older_url)
+        self.assertEqual(history["download_name"], "Game.v1.1.Trainer.zip")
+        self.assertEqual(history["version"], "v1.1")
+        self.assertEqual(history["sha256"], self.archive_hash)
+        self.assertNotEqual(history["folder"], current["folder"])
+        self.assertTrue(Path(history["executable"]).is_file())
+        self.assertEqual(len(await self.plugin.list_installed()), 2)
+        self.assertEqual(metadata_path.read_bytes(), original)
+        self.assertEqual(core.bindings_path.read_bytes(), binding)
 
     async def test_deletion_check_uses_real_guards_without_mutating_files_records_or_runtime(self):
         installed = await self.download()

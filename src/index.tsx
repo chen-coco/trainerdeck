@@ -47,6 +47,7 @@ import type { GamePreferences } from "./game-preferences";
 import { searchFlingTrainersMany } from "./fling";
 import { localizedTrainerText, t } from "./i18n";
 import { LIBRARY_ROUTE, TrainerLibrary } from "./library";
+import { FavoriteMigration } from "./favorite-migration";
 import { TrainerProfiles } from "./profiles";
 import { stepRuntimeValue } from "./runtime-controls";
 import { RuntimeOptionsPanel } from "./runtime-options";
@@ -798,6 +799,7 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
   const [searchStage, setSearchStage] = useState("");
   const [needsRestart, setNeedsRestart] = useState(false);
   const [runtime, setRuntime] = useState<TrainerRuntimeSnapshot | null>(null);
+  const [favoriteRefresh, setFavoriteRefresh] = useState(0);
   const [profileBusy, setProfileBusy] = useState(false);
   const profileRecovery = useRef<ReturnType<typeof qamInputRecoveryController.beginOperation>>(null);
   const profileApplied = useRef(false);
@@ -2659,8 +2661,14 @@ function Content({ libraryPage = false }: { libraryPage?: boolean }) {
               onBusy={profileOperation} onSnapshot={acceptRuntimeSnapshot}
               onApplied={() => { profileApplied.current = true; }} />
           )}
+          {runtime?.connected && runtime.app_id === selectedAppId && !needsRestart &&
+            !binding.pending_confirmation && !binding.suspended && !runtimeUpgradeRequired && (
+            <FavoriteMigration runtime={runtime} disabled={disabled || runtimeRequest !== null}
+              onMigrated={() => setFavoriteRefresh((n) => n + 1)} />
+          )}
           {runtime && (
             <RuntimeOptionsPanel
+              refreshKey={favoriteRefresh}
               runtime={runtime}
               renderOption={(option) => (
                 <RuntimeOptionRow
